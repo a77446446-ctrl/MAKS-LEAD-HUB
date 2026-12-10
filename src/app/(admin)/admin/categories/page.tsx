@@ -259,7 +259,7 @@ export default function AdminCategoriesPage() {
         </ol>
       </details>
 
-      <CategoryMediaSettings enabled categories={categories.filter(item => item.slug !== "global_pro")} fallbackName="Другое" onSaved={fetchCategories} />
+      <CategoryMediaSettings categories={categories.filter(item => item.slug !== "global_pro")} fallbackName="Другое" onSaved={fetchCategories} />
       <div className="flex flex-col rounded-xl border border-zinc-700 bg-zinc-900 overflow-hidden shadow-lg">
         <div className="flex items-center gap-3 p-3 sm:p-4 border-b border-zinc-800 relative overflow-hidden">
           <div className="absolute top-0 right-0 p-4 opacity-5 pointer-events-none">

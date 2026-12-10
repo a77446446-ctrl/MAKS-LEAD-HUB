@@ -280,9 +280,6 @@ export function MaxPublicationSettings({ integrationBusy, maxConfigured, credent
       {channels.length ? `Подключённых MAX-каналов: ${channels.length}` : 'Подключённых MAX-каналов пока нет.'}
     </p>}
     {categoryError && <p role="alert" className="text-sm text-red-300">{categoryError}</p>}
-    {!categoriesLoading && !categoryError && <p className="text-sm">
-      Тема публикаций <strong>Работа</strong>
-    </p>}
     <fieldset aria-describedby="max-category-hint" disabled={disabled || categoriesLoading || !categories.length} className="min-w-0">
       <legend className="sr-only">Рубрики для MAX</legend>
       <p id="max-category-hint" className={hintClass}>Рубрики настраиваются в разделе <Link href="/admin/categories" className="underline">«Категории»</Link>. Выбор рубрик, канала и типа витрины для MAX сохраняется отдельно от Telegram.</p>

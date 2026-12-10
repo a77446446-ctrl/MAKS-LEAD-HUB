@@ -85,7 +85,6 @@ export function MessengerPublicationRouting({ credentialsReady, disabled }: {
   }
 
   return <div className="space-y-3">
-    <p className="text-sm">Тема публикаций <strong>Работа</strong></p>
     <p className={hint}>Рубрики настраиваются в разделе <Link href="/admin/categories" className="underline">«Категории»</Link>. После смены канала включите автопубликацию повторно.</p>
     {settings.paused && <p role="status" className="text-sm text-amber-300">Автопубликация на паузе. Проверьте рубрики и канал, затем включите её снова.</p>}
     {settings.legacy && <p className={hint}>Продолжает действовать прежняя настройка. Сохраните этот блок, чтобы перейти на выбор рубрик.</p>}

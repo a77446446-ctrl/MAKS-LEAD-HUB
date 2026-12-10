@@ -113,9 +113,38 @@ test('Telegram публикует обезличенную вакансию с �
   assert.match(body.text, /📍 Город: Москва$/u);
   assert.doesNotMatch(bot.telegramPublicationMessage({ ...lead, city: 'Не указан' }, origin).text, /Город/u);
   const [open, listen] = body.reply_markup.inline_keyboard[0];
+  assert.equal(open.text, '👆 Контакт в приложении');
+  assert.equal(open.icon_custom_emoji_id, undefined);
   assert.equal(open.url, origin + '/dashboard?lead=' + leadId);
   assert.equal(listen.url, open.url + '&listen=1');
   assert.equal(bot.telegramPublicationMessage(lead, origin, false).speechButton, null);
+});
+
+test('Telegram заменяет фирменную иконку обычным эмодзи только после подтверждённого отказа', async () => {
+  const buttons = [];
+  const bot = loadBot(async (_token, method, body) => {
+    assert.equal(method, 'sendMessage');
+    buttons.push(body.reply_markup.inline_keyboard[0][0]);
+    return buttons.length === 1
+      ? telegramResponse(400, { ok: false })
+      : telegramResponse(200, { ok: true, result: { message_id: 1 } });
+  });
+  const emojiId = '1234567890123456789';
+  const message = bot.telegramPublicationMessage({
+    id: leadId, title: 'Монтажник', rawText: 'Дневная смена', city: 'Москва', category: { name: 'Строительство' },
+  }, origin, false, emojiId);
+  await bot.sendTelegramPublication(botToken, chatId, message);
+  assert.deepEqual(buttons, [
+    { ...message.button, icon_custom_emoji_id: emojiId },
+    { ...message.button, text: '👆 Контакт в приложении' },
+  ]);
+  let attempts = 0;
+  const uncertain = loadBot(async () => {
+    attempts++;
+    throw new uncertain.TelegramTransportError('Истекло время соединения', false);
+  });
+  await assert.rejects(() => uncertain.sendTelegramPublication(botToken, chatId, message), { retryAfterSeconds: null });
+  assert.equal(attempts, 1);
 });
 
 test('Диагностика Telegram проверяет права бота и учитывает отказ прокси до отправки', async () => {

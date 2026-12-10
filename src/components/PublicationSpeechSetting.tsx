@@ -56,7 +56,7 @@ export function PublicationSpeechSetting() {
 
   return <div className="space-y-2 border-t border-zinc-700 pt-4">
     <h3 className="text-sm font-bold text-white">Озвучка публикаций</h3>
-    <p className="text-sm text-zinc-400">Управляет кнопкой «Озвучка» в карточках вакансий и в новых сообщениях Telegram и MAX. В мессенджерах кнопка открывает карточку.</p>
+    <p className="text-sm text-zinc-400">Управляет кнопкой «Озвучка» в карточках вакансий и в новых сообщениях Telegram и MAX. В мессенджерах кнопка открывает карточку. Уже отправленные сообщения сохраняют прежний вид.</p>
     <button type="button" disabled={busy} onClick={toggle} aria-busy={busy}
       className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-zinc-700 px-4 text-sm font-bold text-white hover:bg-zinc-800 disabled:opacity-50">
       <Volume2 size={16} aria-hidden="true" />

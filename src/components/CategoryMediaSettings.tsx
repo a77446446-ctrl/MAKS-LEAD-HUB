@@ -4,14 +4,13 @@ import { PublicationSpeechSetting } from '@/components/PublicationSpeechSetting'
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 
-type Category = { id: string; name: string; capturePhotos?: boolean; captureVideos?: boolean; showReactions?: boolean };
-type SavedMediaState = { photos: boolean; videos: boolean; reactions: boolean };
+type Category = { id: string; name: string; capturePhotos?: boolean; showReactions?: boolean };
+type SavedMediaState = { photos: boolean; reactions: boolean };
 
-export function CategoryMediaSettings({ categories, fallbackName, enabled, onSaved }: { categories: Category[]; fallbackName: string; enabled: boolean; onSaved?: () => void }) {
+export function CategoryMediaSettings({ categories, fallbackName, onSaved }: { categories: Category[]; fallbackName: string; onSaved?: () => void }) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [photos, setPhotos] = useState(false);
-  const [videos, setVideos] = useState(false);
   const [reactions, setReactions] = useState(true);
   const [saved, setSaved] = useState<Record<string, SavedMediaState>>({});
   const [busy, setBusy] = useState(false);
@@ -26,7 +25,6 @@ export function CategoryMediaSettings({ categories, fallbackName, enabled, onSav
 
   const getPersisted = (item: Category): SavedMediaState => ({
     photos: saved[item.id]?.photos ?? item.capturePhotos ?? false,
-    videos: saved[item.id]?.videos ?? item.captureVideos ?? false,
     reactions: saved[item.id]?.reactions ?? item.showReactions ?? true,
   });
 
@@ -34,27 +32,24 @@ export function CategoryMediaSettings({ categories, fallbackName, enabled, onSav
   useEffect(() => {
     if (selectedCategories.length === 0) {
       setPhotos(false);
-      setVideos(false);
       setReactions(true);
       return;
     }
     if (selectedCategories.length === 1) {
       const current = getPersisted(selectedCategories[0]);
       setPhotos(current.photos);
-      setVideos(current.videos);
       setReactions(current.reactions);
       return;
     }
     const states = selectedCategories.map(getPersisted);
     setPhotos(states.every(state => state.photos));
-    setVideos(states.every(state => state.videos));
     setReactions(states.every(state => state.reactions));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedIds.join(','), categories, saved]);
 
   const unchanged = hasSelection && selectedCategories.every(item => {
     const persisted = getPersisted(item);
-    return persisted.photos === photos && persisted.videos === videos && persisted.reactions === reactions;
+    return persisted.photos === photos && persisted.reactions === reactions;
   });
 
   function toggleCategory(id: string) {
@@ -80,8 +75,8 @@ export function CategoryMediaSettings({ categories, fallbackName, enabled, onSav
     setNotice('');
     try {
       const payload = allSelected
-        ? { applyToAll: true, capturePhotos: photos, captureVideos: videos, showReactions: reactions }
-        : { categoryIds: selectedCategories.map(item => item.id), capturePhotos: photos, captureVideos: videos, showReactions: reactions };
+        ? { applyToAll: true, capturePhotos: photos, showReactions: reactions }
+        : { categoryIds: selectedCategories.map(item => item.id), capturePhotos: photos, showReactions: reactions };
 
       const response = await fetch('/api/admin/category-media', {
         method: 'POST',
@@ -90,14 +85,14 @@ export function CategoryMediaSettings({ categories, fallbackName, enabled, onSav
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Не удалось сохранить');
-      if (data.capturePhotos !== photos || data.captureVideos !== videos || data.showReactions !== reactions) {
+      if (data.capturePhotos !== photos || data.showReactions !== reactions) {
         throw new Error('Сервер не подтвердил настройку медиа');
       }
 
       setSaved(current => {
         const next = { ...current };
         for (const item of selectedCategories) {
-          next[item.id] = { photos, videos, reactions };
+          next[item.id] = { photos, reactions };
         }
         return next;
       });
@@ -120,7 +115,6 @@ export function CategoryMediaSettings({ categories, fallbackName, enabled, onSav
   return <section className="rounded-xl border border-zinc-700 bg-zinc-900 p-5 space-y-4">
     <h2 className="font-bold text-white">Медиа из чата</h2>
     <p className="text-sm text-zinc-400">Отметьте одну, несколько или сразу все рубрики в списке ниже, выберите нужные параметры фото и реакций и нажмите сохранить.</p>
-    {!enabled && <p className="text-sm text-amber-300">Для сбора медиа сначала выберите и сохраните одну тему приложения.</p>}
 
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -130,7 +124,7 @@ export function CategoryMediaSettings({ categories, fallbackName, enabled, onSav
           aria-label="Выбор категорий для медиа"
           disabled={busy || categories.length === 0}
           onClick={() => setDropdownOpen(open => !open)}
-          className="flex flex-1 min-w-[240px] items-center justify-between rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-3 text-left text-sm text-white transition-colors hover:border-zinc-500 disabled:opacity-50"
+          className="flex w-full min-w-0 items-center justify-between rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-3 text-left text-sm text-white transition-colors hover:border-zinc-500 disabled:opacity-50 sm:flex-1"
         >
           <span className="truncate">{selectionLabel}</span>
           <ChevronDown aria-hidden="true" size={14} className={`ml-2 shrink-0 text-zinc-400 transition-transform ${dropdownOpen ? 'rotate-180' : ''}`} />
@@ -180,13 +174,13 @@ export function CategoryMediaSettings({ categories, fallbackName, enabled, onSav
       )}
     </div>
 
-    <label className="flex items-center gap-3 text-sm text-white"><input type="checkbox" checked={photos} disabled={!hasSelection || busy || !enabled} onChange={event => { setPhotos(event.target.checked); setNotice(''); }} />Сохранять фотографии исходного сообщения</label>
-    <label className="flex items-center gap-3 text-sm text-white"><input type="checkbox" checked={hasSelection && reactions} disabled={!hasSelection || busy || !enabled} onChange={event => { setReactions(event.target.checked); setNotice(''); }} />Показывать реакции исходного сообщения в ленте</label>
-    <label className="flex items-center gap-3 text-sm text-zinc-400"><input type="checkbox" checked={videos} disabled onChange={event => { setVideos(event.target.checked); setNotice(''); }} />Сохранять видео исходного сообщения — временно недоступно</label>
+    <label className="flex items-center gap-3 text-sm text-white"><input type="checkbox" checked={photos} disabled={!hasSelection || busy} onChange={event => { setPhotos(event.target.checked); setNotice(''); }} />Сохранять фотографии исходного сообщения</label>
+    <label className="flex items-center gap-3 text-sm text-white"><input type="checkbox" checked={hasSelection && reactions} disabled={!hasSelection || busy} onChange={event => { setReactions(event.target.checked); setNotice(''); }} />Показывать реакции исходного сообщения в ленте</label>
+    <label className="flex items-center gap-3 text-sm text-zinc-400"><input type="checkbox" disabled />Сохранять видео исходного сообщения — временно недоступно</label>
     <p className="text-sm text-zinc-400">В режиме «Всё» сообщения без совпадений попадают в рубрику «{fallbackName}». Медиа для них включаются у этой категории. Она появится после первого такого сообщения.</p>
     <p className="text-sm text-zinc-400">Срок бесплатных публикаций задаётся полем «Время жизни» категории: 180 минут — 3 часа, 1440 — сутки. По окончании срока удаляются текст и медиа. Купленные лиды сохраняются по прежним правилам.</p>
     <p className="text-sm text-zinc-400">До 6 фотографий по 5 МБ на сообщение. Медиа платного лида доступны после покупки.</p>
-    <button type="button" onClick={save} disabled={!hasSelection || busy || !enabled || unchanged} className="rounded bg-accent px-4 py-3 font-bold text-black disabled:cursor-not-allowed disabled:opacity-40">
+    <button type="button" onClick={save} disabled={!hasSelection || busy || unchanged} className="rounded bg-accent px-4 py-3 font-bold text-black disabled:cursor-not-allowed disabled:opacity-40">
       {busy ? 'Сохранение…' : unchanged ? 'Сохранено' : selectedCategories.length > 1 ? `Применить (${selectedCategories.length})` : 'Сохранить медиа'}
     </button>
     {notice && <p role="status" className="text-sm text-white">{notice}</p>}

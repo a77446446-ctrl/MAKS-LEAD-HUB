@@ -154,7 +154,9 @@ export async function sendTelegramPublication(
   }
 
   const keyboard = (emojiId: string) => {
-    const openButton = { ...message.button, ...(emojiId ? { icon_custom_emoji_id: emojiId } : {}) };
+    const openButton = emojiId
+      ? { ...message.button, icon_custom_emoji_id: emojiId }
+      : { ...message.button, text: `👆 ${message.button.text}` };
     return { inline_keyboard: [message.speechButton ? [openButton, message.speechButton] : [openButton]] };
   };
   const sendWithKeyboard = async (send: (markup: ReturnType<typeof keyboard>) => Promise<void>) => {
