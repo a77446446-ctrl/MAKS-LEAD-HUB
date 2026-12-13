@@ -1,7 +1,7 @@
 import { adminGuard } from '@/lib/auth/admin-guard';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { isSecretSettingKey, POSITION_API_SETTING_KEY, SECRET_MASK } from '@/lib/security/secret-mask';
+import { isSecretSettingKey, MASTERSLOT_FEED_SETTING_KEY, POSITION_API_SETTING_KEY, SECRET_MASK } from '@/lib/security/secret-mask';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,7 +9,7 @@ export async function GET() {
   const denied = await adminGuard();
   if (denied) return denied;
   try {
-    const settings = await prisma.setting.findMany({ where: { key: { not: POSITION_API_SETTING_KEY } } });
+    const settings = await prisma.setting.findMany({ where: { key: { notIn: [POSITION_API_SETTING_KEY, MASTERSLOT_FEED_SETTING_KEY] } } });
     const activeTargetChats = await prisma.targetChat.findMany({
       where: { active: true, status: 'ACTIVE' },
       select: { url: true, parseAll: true },
@@ -40,8 +40,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Некорректная настройка' }, { status: 400 });
     }
     if (key.startsWith('instance_env_') || key === 'telegram_publish_since' || key === 'podelam_branding') return NextResponse.json({ error: 'Используйте профильный раздел' }, { status: 400 });
-    if (key === POSITION_API_SETTING_KEY) {
-      return NextResponse.json({ error: 'Используйте отдельный раздел PositionAPI' }, { status: 400 });
+    if (key === POSITION_API_SETTING_KEY || key === MASTERSLOT_FEED_SETTING_KEY) {
+      return NextResponse.json({ error: 'Используйте профильный раздел настроек' }, { status: 400 });
     }
     if (isSecretSettingKey(key) && value === SECRET_MASK) {
       const existing = await prisma.setting.findUnique({ where: { key } });

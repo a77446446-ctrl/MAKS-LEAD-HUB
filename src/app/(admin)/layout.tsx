@@ -25,6 +25,7 @@ const adminNav = [
   { icon: CreditCard, label: 'Платежи', href: '/admin/payments' },
   { icon: Settings, label: 'Настройки', href: '/admin/settings' },
   { icon: Settings, label: 'Интеграции', href: '/admin/instance' },
+  { icon: Settings, label: 'MasterSlot', href: '/admin/masterslot' },
   { icon: Settings, label: 'Бренд', href: '/admin/branding' },
 ];
 

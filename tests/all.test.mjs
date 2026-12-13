@@ -26,3 +26,4 @@ await import('./telegram-auth.test.mjs');
 await import('./branding.test.mjs');
 await import('./ai-provider.test.mjs');
 await import('./commerce-sync.test.mjs');
+await import('./masterslot-feed.test.mjs');
