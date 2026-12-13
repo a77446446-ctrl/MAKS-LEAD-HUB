@@ -163,6 +163,8 @@ export const LeadCard = ({ lead, onBuy, isPurchased, highlighted, speechEnabled,
           <LeadText text={lead.title} />
         </h3>
 
+        <LeadPhotos photos={lead.media} />
+
         {/* Text Body */}
         <p className="text-[#333] text-[14px] leading-relaxed mb-6 font-medium whitespace-pre-wrap break-words">
           {expanded ? renderTextWithLinks(lead.rawText) : renderTextWithLinks(lead.rawText, 280)}
@@ -176,7 +178,6 @@ export const LeadCard = ({ lead, onBuy, isPurchased, highlighted, speechEnabled,
             emphasized={Boolean(speechEmphasized)}
           />
         </div>}
-        {isPurchased && <LeadPhotos photos={lead.media} />}
         <LeadEngagement value={lead.sourceEngagement} />
         {(lead.rawText?.length || 0) > 280 && (
           <button 

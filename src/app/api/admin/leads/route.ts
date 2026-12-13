@@ -92,6 +92,8 @@ export async function GET(req: NextRequest) {
         id: true,
         title: true,
         rawText: true,
+        sourceEngagement: true,
+        media: { where: { ready: true }, select: { id: true, mimeType: true }, orderBy: { position: 'asc' }, take: 7 },
         phone: true,
         city: true,
         categoryId: true,
@@ -102,7 +104,7 @@ export async function GET(req: NextRequest) {
         status: true,
         createdAt: true,
         category: {
-          select: { id: true, name: true, slug: true, paymentMode: true, imageUrl: true },
+          select: { id: true, name: true, slug: true, paymentMode: true, imageUrl: true, showReactions: true },
         },
       },
     });

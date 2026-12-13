@@ -253,6 +253,44 @@ class PhotoTests(unittest.TestCase):
             self.assertEqual(result[0]["urls"], ["blob:https://max.ru/trump"])
             browser.close()
 
+    def test_video_poster_and_canvas_frame_produce_single_preview_image(self):
+        from playwright.sync_api import sync_playwright
+        png = fixture_png()
+        with tempfile.TemporaryDirectory(prefix='smart-leads-video-preview-') as root, patch.dict(os.environ, {'PARSER_CAPTURE_PHOTOS': '1', 'LEAD_MEDIA_DIR': root}):
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(headless=True)
+                page = browser.new_page(viewport={'width': 1100, 'height': 600})
+                collector = MessagePhotos(page)
+                html = '''<style>.history .messageWrapper {margin-left:300px;width:400px} .video, video {display:block;width:240px;height:140px;background:#223344}</style>
+                  <div class="history">
+                    <div data-index="1"><div class="messageWrapper"><div class="bubbleContent">
+                      <div class="media"><div class="video"><img src="/video-cover.png" width="240" height="140"></div></div>
+                      <div class="text">Видео с объекта стройки</div>
+                    </div></div></div>
+                    <div data-index="2"><div class="messageWrapper"><div class="bubbleContent">
+                      <div class="media"><div class="video"><video></video></div></div>
+                      <div class="text">Запись погрузки без постера</div>
+                    </div></div></div>
+                  </div>'''
+                def respond(route):
+                    if route.request.url.endswith('/video-cover.png'):
+                        route.fulfill(status=200, content_type='image/png', body=png)
+                    else:
+                        route.fulfill(status=200, content_type='text/html; charset=utf-8', body=html)
+                page.route('**/*', respond)
+                page.goto('https://max.ru/video-fixture', wait_until='networkidle')
+                messages = [
+                    {'text': 'Видео с объекта стройки', 'domIndex': '1', 'engagement': {'body': 'Видео с объекта стройки'}},
+                    {'text': 'Запись погрузки без постера', 'domIndex': '2', 'engagement': {'body': 'Запись погрузки без постера'}},
+                ]
+                collector.enrich(messages)
+                self.assertEqual(len(messages[0]['photos']), 1)
+                self.assertEqual(messages[0]['photos'][0]['mimeType'], 'image/png')
+                self.assertEqual(len(messages[1]['photos']), 1)
+                self.assertEqual(messages[1]['photos'][0]['mimeType'], 'image/jpeg')
+                self.assertGreater(len((Path(root) / 'staging' / messages[1]['photos'][0]['key']).read_bytes()), 100)
+                browser.close()
+
 
 if __name__ == "__main__":
     unittest.main()

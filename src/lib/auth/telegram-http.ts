@@ -1,11 +1,11 @@
 import 'server-only';
-import { fetch as undiciFetch, ProxyAgent } from 'undici';
+import { fetch as undiciFetch, FormData as UndiciFormData, ProxyAgent } from 'undici';
 
 const ALLOWED_URLS = new Set([
   'https://oauth.telegram.org/token',
   'https://oauth.telegram.org/.well-known/jwks.json',
 ]);
-const BOT_METHODS = ['sendMessage', 'getMe', 'getChat', 'getChatMember'] as const;
+const BOT_METHODS = ['sendMessage', 'sendPhoto', 'getMe', 'getChat', 'getChatMember'] as const;
 const BEFORE_SEND_ERRORS = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);
 
 export type TelegramBotMethod = typeof BOT_METHODS[number];
@@ -19,9 +19,14 @@ export class TelegramTransportError extends Error {
 interface TelegramRequestOptions {
   method?: 'GET' | 'POST';
   headers?: Record<string, string>;
-  body?: URLSearchParams | string;
+  body?: URLSearchParams | UndiciFormData | FormData | string;
   signal?: AbortSignal;
   cache?: 'no-store';
+}
+
+function isMultipartFormData(body: unknown): body is UndiciFormData | FormData {
+  return (typeof UndiciFormData === 'function' && body instanceof UndiciFormData)
+    || (typeof globalThis.FormData === 'function' && body instanceof globalThis.FormData);
 }
 
 let cachedProxy: { value: string; agent: ProxyAgent } | undefined;
@@ -65,8 +70,10 @@ async function requestTelegram(url: string, { body, ...options }: TelegramReques
   };
   try {
     // Агент задан только для этих запросов; глобальные сетевые настройки не меняются.
-    if (agent) return await undiciFetch(url, { ...request, body, dispatcher: agent });
-    return await fetch(url, { ...request, body });
+    if (agent || isMultipartFormData(body)) {
+      return await undiciFetch(url, { ...request, body: body as Parameters<typeof undiciFetch>[1] extends infer O ? O extends { body?: infer B } ? B : never : never, dispatcher: agent });
+    }
+    return await fetch(url, { ...request, body: body as RequestInit['body'] });
   } catch (error) {
     type NetworkError = Error & { code?: string };
     let cause = error as NetworkError | undefined;
@@ -90,13 +97,12 @@ export async function fetchTelegram(url: string, options: TelegramRequestOptions
   return requestTelegram(url, options);
 }
 
-export async function fetchTelegramBot(token: string, method: TelegramBotMethod, body: object, signal: AbortSignal) {
+export async function fetchTelegramBot(token: string, method: TelegramBotMethod, body: object | UndiciFormData | FormData, signal: AbortSignal) {
   if (!BOT_METHODS.includes(method)) throw new TelegramTransportError('Недопустимый метод Telegram Bot API.', true);
   const botToken = encodeURIComponent(token).replace('%3A', ':');
   return requestTelegram(`https://api.telegram.org/bot${botToken}/${method}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    ...(isMultipartFormData(body) ? { body } : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
     signal, cache: 'no-store',
   });
 }

@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { FormData } from 'undici';
 import { fetchTelegramBot, TelegramTransportError, type TelegramBotMethod } from '@/lib/auth/telegram-http';
 import { cleanLeadText } from '@/lib/lead-content';
 import { knownLeadCity } from '@/lib/lead-location';
@@ -8,12 +9,16 @@ import { isTelegramBotToken, isTelegramEmojiId, isTelegramGroupId } from '@/lib/
 import { publicationPath } from '@/lib/publication-links';
 
 const MESSAGE_LIMIT = 4096;
+const CAPTION_LIMIT = 1024;
+const PHOTO_REJECTION = /^Bad Request: (?:IMAGE_PROCESS_FAILED|PHOTO_INVALID_DIMENSIONS|PHOTO_EXT_INVALID|PHOTO_CONTENT_TYPE_INVALID|PHOTO_SAVE_FILE_INVALID|FILE_TOO_BIG|file is too big|not enough rights to send photos to the chat)$/i;
+
 export class TelegramPublishError extends Error {
   constructor(message: string, readonly retryAfterSeconds: number | null = null) {
     super(message);
   }
 }
 
+class TelegramPhotoRejectedError extends TelegramPublishError {}
 class TelegramPublicationRejectedError extends TelegramPublishError {}
 
 type Publication = {
@@ -42,17 +47,29 @@ export function telegramPublicationMessage(lead: Publication, origin: string, sp
   const categoryName = truncate(prepare(lead.category.name).replace(/\s+/gu, ' ').trim(), 100);
   const city = knownLeadCity(lead.city);
   const cityName = city ? truncate(prepare(city).replace(/\s+/gu, ' ').trim(), 100) : '';
-  const categoryLabel = categoryName ? `【${categoryName}】` : '';
-  const category = categoryLabel ? categoryLabel + '\n\n' : '';
-  const location = cityName ? `\n\n📍 Город: ${cityName}` : '';
-  const content = description.replace(/\r\n?/g, '\n');
-  const body = truncate(content, MESSAGE_LIMIT - category.length - title.length - location.length - 2);
+  const formatBody = (limit: number, newline = '\n') => {
+    const gap = newline.repeat(2);
+    const category = categoryName ? `【${categoryName}】${gap}` : '';
+    const location = cityName ? `${gap}📍 Город: ${cityName}` : '';
+    const content = description.replace(/\r\n?/g, newline);
+    const body = truncate(content, limit - category.length - title.length - location.length - gap.length);
+    const categoryLabel = categoryName ? `【${categoryName}】` : '';
+    return {
+      text: category + title + (body ? gap + body : '') + location,
+      entities: [
+        ...(categoryLabel ? [{ type: 'bold', offset: 0, length: categoryLabel.length }] : []),
+        { type: 'bold', offset: category.length, length: title.length },
+      ],
+    };
+  };
+  const plain = formatBody(MESSAGE_LIMIT);
+  // Multipart приводит переводы строк к CRLF, поэтому диапазоны подписи считаем отдельно.
+  const photo = formatBody(CAPTION_LIMIT, '\r\n');
   return {
-    text: category + title + (body ? '\n\n' + body : '') + location,
-    entities: [
-      ...(categoryLabel ? [{ type: 'bold', offset: 0, length: categoryLabel.length }] : []),
-      { type: 'bold', offset: category.length, length: title.length },
-    ],
+    text: plain.text,
+    entities: plain.entities,
+    caption: photo.text,
+    captionEntities: photo.entities,
     button: { text: 'Контакт в приложении', url: new URL(publicationPath(lead.id), origin).href, ...(speechEnabled ? {} : { style: 'primary' }) },
     speechButton: speechEnabled ? { text: '🔊 Озвучка', url: new URL(publicationPath(lead.id, true), origin).href, style: 'primary' } : null,
     appEmojiId: isTelegramEmojiId(appEmojiId) ? appEmojiId : '',
@@ -60,9 +77,9 @@ export function telegramPublicationMessage(lead: Publication, origin: string, sp
 }
 
 async function callTelegramBot<Result>(
-  token: string, method: TelegramBotMethod, body: object, signal = AbortSignal.timeout(8_000),
+  token: string, method: TelegramBotMethod, body: object | FormData, signal = AbortSignal.timeout(8_000),
 ): Promise<Result | undefined> {
-  const isSending = method === 'sendMessage';
+  const isSending = method === 'sendMessage' || method === 'sendPhoto';
   let response: Awaited<ReturnType<typeof fetchTelegramBot>>;
   try {
     response = await fetchTelegramBot(token, method, body, signal);
@@ -87,6 +104,10 @@ async function callTelegramBot<Result>(
     throw new TelegramPublishError('Telegram ограничил частоту отправки.', wait);
   }
   if ([400, 401, 403, 404].includes(response.status)) {
+    if (method === 'sendPhoto' && response.status === 400 && data?.ok === false
+      && typeof data.description === 'string' && PHOTO_REJECTION.test(data.description)) {
+      throw new TelegramPhotoRejectedError('Telegram отклонил фотографию.');
+    }
     if (response.status === 401 || method === 'getMe') {
       throw new TelegramPublishError('Telegram отклонил токен бота. Проверьте токен в BotFather.', 60);
     }
@@ -136,20 +157,20 @@ export async function checkTelegramPublicationAccess(token: string, chatId: stri
   return { botUsername: bot.username, chatTitle: chat.title };
 }
 
-async function sendTelegramMessage(token: string, body: object) {
-  const result = await callTelegramBot<{ message_id?: number }>(token, 'sendMessage', body);
+async function sendTelegramMessage(token: string, method: 'sendMessage' | 'sendPhoto', body: object | FormData, signal?: AbortSignal) {
+  const result = await callTelegramBot<{ message_id?: number }>(token, method, body, signal);
   if (!Number.isInteger(result?.message_id)) throw new TelegramPublishError('Telegram не подтвердил отправку. Проверьте сообщения в чате.');
 }
 
 export async function sendTelegramPublication(
-  token: string, chatId: string, message: string | ReturnType<typeof telegramPublicationMessage>,
+  token: string, chatId: string, message: string | ReturnType<typeof telegramPublicationMessage>, photo?: Blob,
 ) {
   if (!isTelegramBotToken(token) || !isTelegramGroupId(chatId)) {
     throw new TelegramPublishError('Укажите токен бота и ID группы или канала Telegram.', 60);
   }
   const linkPreview = { is_disabled: true };
   if (typeof message === 'string') {
-    await sendTelegramMessage(token, { chat_id: chatId, text: message, link_preview_options: linkPreview });
+    await sendTelegramMessage(token, 'sendMessage', { chat_id: chatId, text: message, link_preview_options: linkPreview });
     return;
   }
 
@@ -169,7 +190,24 @@ export async function sendTelegramPublication(
     }
   };
 
-  await sendWithKeyboard(markup => sendTelegramMessage(token, {
+  if (photo) {
+    try {
+      await sendWithKeyboard(markup => {
+        const form = new FormData();
+        form.set('chat_id', chatId);
+        form.set('photo', photo, `photo.${photo.type === 'image/jpeg' ? 'jpg' : photo.type.slice('image/'.length)}`);
+        form.set('caption', message.caption);
+        form.set('caption_entities', JSON.stringify(message.captionEntities));
+        form.set('reply_markup', JSON.stringify(markup));
+        return sendTelegramMessage(token, 'sendPhoto', form, AbortSignal.timeout(15_000));
+      });
+      return;
+    } catch (error) {
+      // Текстовую версию отправляем только после явного отказа Telegram принять фотографию.
+      if (!(error instanceof TelegramPhotoRejectedError)) throw error;
+    }
+  }
+  await sendWithKeyboard(markup => sendTelegramMessage(token, 'sendMessage', {
     chat_id: chatId, text: message.text, entities: message.entities, reply_markup: markup, link_preview_options: linkPreview,
   }));
 }

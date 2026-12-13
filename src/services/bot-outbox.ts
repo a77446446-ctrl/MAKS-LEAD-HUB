@@ -4,6 +4,7 @@ import { hasActionableLeadContact } from '@/lib/redact-contact';
 import { cleanLeadText } from '@/lib/lead-content';
 import { buildLeadTitle } from '@/lib/lead-title';
 import { buildLeadContentFingerprint, DuplicateLeadError, isUniqueConstraintError } from '@/lib/lead-identity';
+import { readReadyLeadPhotos } from '@/lib/lead-photo-files';
 import {
   buildLeadTeaserMessage,
   buildMaxMiniAppLink,
@@ -16,6 +17,8 @@ import {
 const MAX_ATTEMPTS = 8;
 const STALE_LOCK_MS = 5 * 60 * 1_000;
 const MAX_BATCH_SIZE = 20;
+const PHOTO_GRACE_MS = 15_000;
+const readyImageWhere: Prisma.LeadMediaWhereInput = { ready: true, mimeType: { startsWith: 'image/' } };
 
 type TransactionClient = Prisma.TransactionClient;
 
@@ -190,11 +193,25 @@ export async function dispatchBotDeliveries(requestedLimit = 10): Promise<{
   const limit = Math.min(Math.max(Math.trunc(requestedLimit), 1), MAX_BATCH_SIZE);
   const now = new Date();
   const staleBefore = new Date(now.getTime() - STALE_LOCK_MS);
+  const photoReadyBefore = new Date(now.getTime() - PHOTO_GRACE_MS);
   const candidates = await prisma.botDelivery.findMany({
     where: {
-      OR: [
-        { status: { in: ['PENDING', 'RETRY'] }, availableAt: { lte: now } },
-        { status: 'PROCESSING', lockedAt: { lt: staleBefore } },
+      AND: [
+        {
+          OR: [
+            { status: { in: ['PENDING', 'RETRY'] }, availableAt: { lte: now } },
+            { status: 'PROCESSING', lockedAt: { lt: staleBefore } },
+          ],
+        },
+        // Парсер прикрепляет фото сразу после создания лида; даём ему время дописать файлы.
+        {
+          OR: [
+            { kind: { notIn: ['LEAD_TEASER_CHANNEL', 'LEAD_TEASER_USER'] } },
+            { lead: { is: { category: { is: { capturePhotos: false } } } } },
+            { lead: { is: { createdAt: { lte: photoReadyBefore } } } },
+            { lead: { is: { media: { some: readyImageWhere } } } },
+          ],
+        },
       ],
     },
     orderBy: [{ availableAt: 'asc' }, { createdAt: 'asc' }],
@@ -216,7 +233,10 @@ export async function dispatchBotDeliveries(requestedLimit = 10): Promise<{
       include: {
         user: { select: { notifyEnabled: true, botStartedAt: true } },
         lead: {
-          include: { category: { select: { name: true, paymentMode: true, showcaseChatId: true, showcaseEnabled: true } } },
+          include: {
+            category: { select: { name: true, paymentMode: true, showcaseChatId: true, showcaseEnabled: true } },
+            media: { where: readyImageWhere, orderBy: { position: 'asc' }, take: 6, select: { id: true, mimeType: true, bytes: true } },
+          },
         },
       },
     });
@@ -260,11 +280,15 @@ export async function dispatchBotDeliveries(requestedLimit = 10): Promise<{
     }
 
     try {
-      const payload = delivery.kind === 'WELCOME'
+      const basePayload = delivery.kind === 'WELCOME'
         ? buildWelcomeMessage()
         : delivery.kind === 'PURCHASE'
           ? buildPurchaseMessage(delivery.lead!)
           : buildLeadTeaserMessage(delivery.lead!);
+      const photos = delivery.kind !== 'WELCOME' && Array.isArray(delivery.lead?.media) && delivery.lead.media.length > 0
+        ? await readReadyLeadPhotos(delivery.lead.media)
+        : [];
+      const payload = photos.length > 0 ? { ...basePayload, photos } : basePayload;
       const messageId = await sendMaxMessage(
         delivery.recipientType === 'CHAT' ? 'CHAT' : 'USER',
         delivery.recipientId,

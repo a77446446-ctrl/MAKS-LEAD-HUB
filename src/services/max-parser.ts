@@ -23,6 +23,7 @@ import { removeSourceChatLinks } from '@/lib/lead-source-link';
 import { createLeadWithDeliveries } from './bot-outbox';
 import { aiService, type LeadAnalyzer, type ProcessedLead } from './ai';
 import { saveParserChatResults, saveParserProgress } from './parser-chat-results';
+import { ParserWorkerProgress, stopParserWorker } from './parser-worker-progress';
 
 type ParserAccount = {
   id: string;
@@ -45,7 +46,7 @@ type WorkerStatus = 'OK' | 'EMPTY' | 'AUTH_REQUIRED' | 'RATE_LIMITED' | 'PROXY_E
 
 type WorkerResult = {
   title: string | null;
-  messages: Array<{ text: string; id?: string }>;
+  messages: Array<PhotoMessage & { domIndex?: string | null }>;
   source_chat: string;
   status: WorkerStatus;
   error?: string;
@@ -326,6 +327,55 @@ async function saveModeratedMessage(
   }));
 }
 
+async function enrichExistingLead(
+  existingId: string | null,
+  lookup: { fingerprint: string; original: string; chatUrl: string },
+  message: PhotoMessage,
+  chatTitle: string,
+  logs: LogEntry[],
+): Promise<void> {
+  if (!message.photos?.length && !message.engagement) return;
+  const existing = await withDbRetry(() => prisma.lead.findFirst({
+    where: existingId
+      ? { id: existingId, deletedAt: null }
+      : {
+          deletedAt: null,
+          moderationReason: null,
+          OR: [
+            { fingerprint: lookup.fingerprint },
+            { rawText: lookup.original, sourceChat: lookup.chatUrl },
+          ],
+        },
+    select: {
+      id: true,
+      sourceEngagement: true,
+      category: { select: { capturePhotos: true, showReactions: true } },
+    },
+  }));
+  if (!existing) return;
+  if (existing.category.showReactions && message.engagement) {
+    const next = normalizeEngagement({ ...Object(message.engagement), body: lookup.original }, true);
+    if (next) {
+      const prev = normalizeEngagement(existing.sourceEngagement, true);
+      const merged = { ...prev, ...next, body: '' };
+      if (!next.reactions.some(reaction => reaction.emoji || reaction.image) && prev?.reactions.length) {
+        merged.reactions = prev.reactions;
+      }
+      await withDbRetry(() => prisma.lead.update({
+        where: { id: existing.id },
+        data: { sourceEngagement: merged },
+      })).catch(() => {});
+    }
+  }
+  if (existing.category.capturePhotos && message.photos?.length) {
+    try {
+      await attachLeadPhotos(existing.id, message);
+    } catch {
+      pushLog(logs, `[${chatTitle}] Не удалось дополнить фото лида`, 'error');
+    }
+  }
+}
+
 async function processMessage(
   message: PhotoMessage,
   chatUrl: string,
@@ -334,14 +384,34 @@ async function processMessage(
   logs: LogEntry[],
   analyzer?: Pick<LeadAnalyzer, 'localSpamReason' | 'processLead' | 'recordSaved'>,
 ): Promise<boolean> {
+  let stageOriginal = '';
+  let stageFingerprint = '';
   try {
+    if (message.photoReport) {
+      const report = message.photoReport;
+      if (report.enabled || report.errors > 0) {
+        pushLog(
+          logs,
+          `[${chatTitle}] Фото MAX: сбор ${report.enabled ? 'включён' : 'выключен'}; сообщений: ${report.messages}; найдено: ${report.found}; сохранено: ${report.saved}; ошибок: ${report.errors}`,
+          report.errors > 0 ? 'error' : 'info',
+        );
+      }
+    }
+    if (message.photoError) {
+      pushLog(logs, `[${chatTitle}] Фото MAX: ${message.photoError}`, 'error');
+    }
     const original = message.text.replace(/\u0000/g, '').trim();
+    stageOriginal = original;
     if (isTechnicalParserMessage(original)) {
       pushLog(logs, 'Сообщение пропущено: пустое, удалённое или служебное');
       return false;
     }
     const fingerprint = buildParserMessageFingerprint(chatUrl, message.id, original);
-    if (await parserMessageWasProcessed(fingerprint)) return false;
+    stageFingerprint = fingerprint;
+    if (await parserMessageWasProcessed(fingerprint)) {
+      await enrichExistingLead(null, { fingerprint, original, chatUrl }, message, chatTitle, logs);
+      return false;
+    }
 
     let processed: ProcessedLead | null = null;
     let stableText: string;
@@ -418,6 +488,7 @@ async function processMessage(
     }));
     
     if (duplicate) {
+      await enrichExistingLead(duplicate.id, { fingerprint, original, chatUrl }, message, chatTitle, logs);
       return false;
     }
 
@@ -441,6 +512,10 @@ async function processMessage(
     }
     return true;
   } catch (error) {
+    if ((error as { name?: string })?.name === 'DuplicateLeadError' && typeof (error as { leadId?: unknown }).leadId === 'string') {
+      await enrichExistingLead((error as { leadId: string }).leadId, { fingerprint: stageFingerprint, original: stageOriginal, chatUrl }, message, chatTitle, logs);
+      return false;
+    }
     console.error('[PARSER] Ошибка сообщения:', safeParserError(error));
     pushLog(logs, `Сообщение пропущено: ${safeParserError(error)}`);
     return false;
@@ -501,6 +576,7 @@ async function runPlaywrightParse(chatUrl: string, account: ParserAccount): Prom
     const sessionId = account.sessionFile.replace(/\.json$/i, '');
     const timeoutMs = positiveIntEnv('PARSER_WORKER_TIMEOUT_MS', 120_000, 30_000, 300_000);
     const outputLimit = 2 * 1024 * 1024;
+    const progress = new ParserWorkerProgress<WorkerResult>(chatUrl);
     let stdout = '';
     let stderr = '';
     let finished = false;
@@ -509,6 +585,7 @@ async function runPlaywrightParse(chatUrl: string, account: ParserAccount): Prom
       cwd: process.cwd(),
       shell: false,
       windowsHide: true,
+      detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         ...process.env,
@@ -527,15 +604,20 @@ async function runPlaywrightParse(chatUrl: string, account: ParserAccount): Prom
       resolve(value);
     };
     const collect = (target: 'stdout' | 'stderr', chunk: Buffer | string) => {
+      if (finished) return;
       const current = target === 'stdout' ? stdout : stderr;
       const next = current + (typeof chunk === 'string' ? chunk : chunk.toString('utf8'));
       if (next.length > outputLimit) {
-        child.kill('SIGTERM');
-        finish(failedWorker(chatUrl, 'ERROR', `Превышен лимит ${target}`));
+        stopParserWorker(child);
+        finish(progress.recover() || failedWorker(chatUrl, 'ERROR', `Превышен лимит ${target}`));
         return;
       }
-      if (target === 'stdout') stdout = next;
-      else stderr = next;
+      if (target === 'stdout') {
+        stdout = next;
+        progress.collect(typeof chunk === 'string' ? chunk : chunk.toString('utf8'));
+      } else {
+        stderr = next;
+      }
     };
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
@@ -545,7 +627,7 @@ async function runPlaywrightParse(chatUrl: string, account: ParserAccount): Prom
     child.once('close', (code) => {
       if (finished) return;
       if (code !== 0) {
-        finish(failedWorker(chatUrl, 'ERROR', stderr || `Worker завершился с кодом ${code}`));
+        finish(progress.recover() || failedWorker(chatUrl, 'ERROR', stderr || `Worker завершился с кодом ${code}`));
         return;
       }
       try {
@@ -557,7 +639,7 @@ async function runPlaywrightParse(chatUrl: string, account: ParserAccount): Prom
           throw new Error('Worker вернул некорректную структуру');
         }
         const messages = parsed.messages
-          .filter((item): item is { text: string; id?: string } => Boolean(item && typeof item.text === 'string'))
+          .filter((item): item is WorkerResult['messages'][number] => Boolean(item && typeof item.text === 'string'))
           .slice(-100);
         finish({
           title: typeof parsed.title === 'string' ? parsed.title.slice(0, 200) : null,
@@ -567,12 +649,12 @@ async function runPlaywrightParse(chatUrl: string, account: ParserAccount): Prom
           error: typeof parsed.error === 'string' ? safeParserError(parsed.error) : undefined,
         });
       } catch (error) {
-        finish(failedWorker(chatUrl, 'ERROR', error));
+        finish(progress.recover() || failedWorker(chatUrl, 'ERROR', error));
       }
     });
     timeoutHandle = setTimeout(() => {
-      child.kill('SIGTERM');
-      finish(failedWorker(chatUrl, 'TIMEOUT', `Worker превысил ${timeoutMs} мс`));
+      stopParserWorker(child);
+      finish(progress.recover() || failedWorker(chatUrl, 'TIMEOUT', `Worker превысил ${timeoutMs} мс; этап: ${progress.stage}`));
     }, timeoutMs);
   });
 }
@@ -659,6 +741,7 @@ async function syncWithoutLease(leaseToken: string, trigger?: 'auto' | 'manual')
         }
         await recordAccountResult(account, worker);
         if (worker.status === 'OK' || worker.status === 'EMPTY') {
+          if (worker.status === 'OK' && worker.error) pushLog(logs, `[${item.chat.name}] ${worker.error}`);
           accountIndex = (accountIndex + 1) % accounts.length;
           break;
         }

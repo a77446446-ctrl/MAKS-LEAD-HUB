@@ -8,7 +8,9 @@ async (input) => {
   const normalize = value => String(value || '').replace(/\s+/g, ' ').trim();
   const textOf = node => normalize(node.innerText || node.textContent);
   const visible = node => { const box = node.getBoundingClientRect(); return box.width > 150 && box.height > 0; };
-  const excluded = '[class*="avatar" i], [class*="sticker" i], [class*="emoji" i], [class*="link-preview" i], [class*="linkPreview" i], [class*="urlPreview" i], .video, video';
+  const baseExcluded = '[class*="avatar" i], [class*="sticker" i], [class*="emoji" i], [class*="link-preview" i], [class*="linkPreview" i], [class*="urlPreview" i]';
+  const excluded = baseExcluded + ', .video, video';
+  const isRemoteOrBlob = url => typeof url === 'string' && /^(https:\/\/|blob:)/.test(url);
   const inspect = container => {
     const entries = [];
     // В MAX img появляется внутри image-placeholder только после прокрутки к фото.
@@ -27,11 +29,87 @@ async (input) => {
         const background = getComputedStyle(node).backgroundImage;
         for (const match of background.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/g)) {
           const url = match[1] ?? match[2] ?? match[3].trim();
-          if (/^(https:\/\/|blob:)/.test(url) && entries.length < 6) entries.push({ target: node, url });
+          if (isRemoteOrBlob(url) && entries.length < 6) entries.push({ target: node, url });
         }
       }
     }
     return { urls: [...new Set(entries.map(entry => entry.url).filter(Boolean))], pending: entries.filter(entry => !entry.url).map(entry => entry.target) };
+  };
+  const inspectVideo = container => {
+    const videos = Array.from(container.querySelectorAll('.video, video')).filter(node => {
+      if (node.closest(baseExcluded)) return false;
+      const outerVideo = node.tagName === 'VIDEO' ? node.parentElement?.closest('.video') : null;
+      if (outerVideo && container.contains(outerVideo)) return false;
+      const box = node.getBoundingClientRect();
+      return box.width >= 100 && box.height >= 60;
+    });
+    if (!videos.length) return null;
+    const target = videos[0];
+    const videoEl = target.tagName === 'VIDEO' ? target : target.querySelector('video');
+    const poster = videoEl?.getAttribute('poster') || '';
+    if (isRemoteOrBlob(poster)) return { urls: [poster], pending: [] };
+    for (const child of [target, ...Array.from(target.querySelectorAll('img, .image-placeholder, [style*="background-image"]'))]) {
+      if (child.tagName === 'IMG') {
+        const src = child.currentSrc || child.src;
+        if (child.complete && child.naturalWidth >= 120 && child.naturalHeight >= 80 && isRemoteOrBlob(src)) {
+          return { urls: [src], pending: [] };
+        }
+        return { urls: [], pending: [], pendingVideo: target };
+      }
+      if (child.matches('.image-placeholder')) {
+        const img = child.querySelector('img');
+        const src = img && (img.currentSrc || img.src);
+        if (img && img.complete && img.naturalWidth >= 120 && img.naturalHeight >= 80 && isRemoteOrBlob(src)) {
+          return { urls: [src], pending: [] };
+        }
+        return { urls: [], pending: [], pendingVideo: target };
+      }
+      const bg = getComputedStyle(child).backgroundImage;
+      for (const match of bg.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/g)) {
+        const url = match[1] ?? match[2] ?? match[3].trim();
+        if (isRemoteOrBlob(url)) return { urls: [url], pending: [] };
+      }
+    }
+    return {
+      urls: [],
+      pending: [],
+      videoTarget: target,
+      videoReady: Boolean(videoEl && videoEl.readyState >= 2 && videoEl.videoWidth >= 100 && videoEl.videoHeight >= 60),
+    };
+  };
+  const inspectOrVideo = container => {
+    const state = inspect(container);
+    if (state.urls.length || state.pending.length) return { container, ...state };
+    const video = inspectVideo(container);
+    return video ? { container, ...video } : { container, ...state };
+  };
+  const captureVideoPreview = target => {
+    const videoEl = target.tagName === 'VIDEO' ? target : target.querySelector('video');
+    if (videoEl && videoEl.readyState >= 2 && videoEl.videoWidth >= 100 && videoEl.videoHeight >= 60) {
+      try {
+        const scale = Math.min(1, 1280 / videoEl.videoWidth);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(100, Math.round(videoEl.videoWidth * scale));
+        canvas.height = Math.max(60, Math.round(videoEl.videoHeight * scale));
+        const context = canvas.getContext('2d');
+        if (context) {
+          context.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+          if (dataUrl.startsWith('data:image/jpeg;base64,')) return { videoDataUrl: dataUrl };
+        }
+      } catch { /* Внешний поток без CORS перехватываем снимком видимого блока ниже. */ }
+    }
+    const rect = target.getBoundingClientRect();
+    const x = Math.max(0, rect.left);
+    const y = Math.max(0, rect.top);
+    const right = Math.min(window.innerWidth || 0, rect.right);
+    const bottom = Math.min(window.innerHeight || 0, rect.bottom);
+    const width = Math.floor(right - x);
+    const height = Math.floor(bottom - y);
+    if (width >= 100 && height >= 60) {
+      return { videoClip: { x: Math.floor(x), y: Math.floor(y), width, height } };
+    }
+    return {};
   };
   const wrapperMatchesText = (wrapper, expectedTexts, isMediaOnly) => {
     const body = wrapper.querySelector('.bubbleContent > .text');
@@ -56,7 +134,7 @@ async (input) => {
       const wrappers = rows
         .flatMap(node => Array.from(node.querySelectorAll('.messageWrapper')))
         .filter(wrapper => wrapperMatchesText(wrapper, expectedTexts, isMediaOnly));
-      if (wrappers.length === 1) return { container: wrappers[0], ...inspect(wrappers[0]) };
+      if (wrappers.length === 1) return inspectOrVideo(wrappers[0]);
       if (wrappers.length > 1) return { urls: [], error: 'Не удалось однозначно связать фотографии с сообщением MAX' };
     }
     // Счётчики меняются во время загрузки фото. Сопоставляем стабильное тело сообщения,
@@ -67,7 +145,7 @@ async (input) => {
       const indexed = wrappers.filter(node => message.domIndex != null
         && node.closest('[data-index]')?.getAttribute('data-index') === message.domIndex);
       const matched = indexed.length === 1 ? indexed : wrappers;
-      if (matched.length === 1) return { container: matched[0], ...inspect(matched[0]) };
+      if (matched.length === 1) return inspectOrVideo(matched[0]);
       if (wrappers.length > 1) return { urls: [], error: 'Не удалось однозначно связать фотографии с сообщением MAX' };
     }
     const byId = message.id ? candidates.filter(node => visible(node)
@@ -91,8 +169,8 @@ async (input) => {
         !node.contains(leaves[0]) && !leaves[0].contains(node))) break;
       if (Array.from(container.querySelectorAll(textSelector)).some(node =>
         !node.contains(leaves[0]) && !leaves[0].contains(node) && textOf(node))) break;
-      const state = inspect(container);
-      if (state.urls.length || state.pending.length) return { container, ...state };
+      const state = inspectOrVideo(container);
+      if (state.urls.length || state.pending.length || state.pendingVideo || state.videoTarget) return state;
     }
     return { urls: [] };
   };
@@ -108,13 +186,24 @@ async (input) => {
       // MAX может заменить узлы при виртуализации списка. Повторно проверяем привязку к тексту.
       state = locate(message);
     }
+    const videoDeadline = Math.min(deadline, Date.now() + 1800);
+    while (!state.urls?.length && !state.pending?.length && (state.pendingVideo || (state.videoTarget && !state.videoReady)) && Date.now() < videoDeadline) {
+      (state.pendingVideo || state.videoTarget).scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      await new Promise(resolve => setTimeout(resolve, 150));
+      state = locate(message);
+    }
     if (state.pending?.length) {
       // Частичный альбом не сохраняем: иначе позиции снимков перепутаются при повторном сборе.
       groups.push({ urls: [], error: Date.now() >= deadline
         ? 'Достигнут лимит ожидания фотографий за проход; повторите сбор'
         : 'Фотографии MAX не загрузились после прокрутки за отведённое время' });
+    } else if (state.error) {
+      groups.push({ urls: [], error: state.error });
+    } else if (!state.urls?.length && state.videoTarget) {
+      state.videoTarget.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      groups.push({ urls: [], ...captureVideoPreview(state.videoTarget) });
     } else {
-      groups.push(state.error ? { urls: [], error: state.error } : { urls: state.urls });
+      groups.push({ urls: state.urls });
     }
   }
   return groups;

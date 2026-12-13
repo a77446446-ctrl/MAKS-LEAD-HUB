@@ -17,10 +17,12 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     const { id } = await context.params;
     if (!MEDIA_KEY.test(id)) return missing();
     const media = await prisma.leadMedia.findUnique({ where: { id }, include: { lead: { select: {
-      deletedAt: true,
+      deletedAt: true, moderationReason: true, status: true,
       purchases: { where: { userId: user.id, deletedAt: null }, select: { userId: true } },
     } } } });
-    if (!media?.ready || !media.lead || media.lead.deletedAt || !media.lead.purchases.length) return missing();
+    const purchased = Boolean(media?.lead?.purchases.length);
+    const visibleLead = Boolean(media?.lead && !media.lead.deletedAt && media.lead.moderationReason === null && media.lead.status !== 'SPAM');
+    if (!media?.ready || !media.lead || (!purchased && !visibleLead)) return missing();
     const file = await open(mediaPath(id), constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
     try {
       const stat = await file.stat();

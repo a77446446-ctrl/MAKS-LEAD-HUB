@@ -22,6 +22,17 @@ export interface LeadMessageData {
   };
 }
 
+export interface MaxPhotoInput {
+  bytes: Uint8Array;
+  mimeType: string;
+  filename?: string;
+}
+
+type MaxImageAttachment = {
+  type: 'image';
+  payload: { token: string } | { photos: Record<string, unknown> };
+};
+
 export interface MaxMessagePayload {
   text: string;
   attachments?: Array<{
@@ -36,6 +47,7 @@ export interface MaxMessagePayload {
   }>;
   notify?: boolean;
   leadSpeechUrl?: string;
+  photos?: MaxPhotoInput[];
 }
 
 export class MaxBotApiError extends Error {
@@ -270,6 +282,72 @@ export function buildCategorySubscribedMessage(categoryName: string): MaxMessage
   };
 }
 
+function extractMaxPhotoPayload(uploadData: unknown, fallbackToken?: string): MaxImageAttachment['payload'] | null {
+  if (uploadData && typeof uploadData === 'object') {
+    const record = uploadData as { token?: unknown; photos?: unknown };
+    if (typeof record.token === 'string' && record.token) return { token: record.token };
+    if (record.photos && typeof record.photos === 'object' && !Array.isArray(record.photos)) {
+      const photosRecord = record.photos as Record<string, unknown>;
+      for (const entry of Object.values(photosRecord)) {
+        if (entry && typeof entry === 'object' && typeof (entry as { token?: unknown }).token === 'string' && (entry as { token: string }).token) {
+          return { token: (entry as { token: string }).token };
+        }
+      }
+      if (Object.keys(photosRecord).length > 0) return { photos: photosRecord };
+    }
+  }
+  return typeof fallbackToken === 'string' && fallbackToken ? { token: fallbackToken } : null;
+}
+
+async function uploadMaxImage(token: string, photo: MaxPhotoInput): Promise<MaxImageAttachment | null> {
+  try {
+    const step1 = await fetch(`${MAX_API_BASE_URL}/uploads?type=image`, {
+      method: 'POST',
+      headers: { Authorization: token },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!step1.ok) return null;
+    const info = await step1.json().catch(() => null) as { url?: unknown; token?: unknown } | null;
+    if (!info || typeof info.url !== 'string') return null;
+    const uploadUrl = new URL(info.url);
+    if (uploadUrl.protocol !== 'https:') return null;
+
+    const form = new FormData();
+    const ext = photo.mimeType === 'image/png' ? 'png' : photo.mimeType === 'image/webp' ? 'webp' : photo.mimeType === 'image/gif' ? 'gif' : 'jpg';
+    form.set('data', new Blob([new Uint8Array(photo.bytes)], { type: photo.mimeType }), photo.filename || `photo.${ext}`);
+
+    const step2 = await fetch(uploadUrl, {
+      method: 'POST',
+      body: form,
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!step2.ok) return null;
+    const uploaded = await step2.json().catch(() => null);
+    const payload = extractMaxPhotoPayload(uploaded, typeof info.token === 'string' ? info.token : undefined);
+    return payload ? { type: 'image', payload } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function postMaxMessage(url: URL, token: string, body: Record<string, unknown>) {
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: token,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    throw new MaxBotApiError('MAX API временно недоступен', 503, true);
+  }
+  return response;
+}
+
 export async function sendMaxMessage(
   recipientType: MaxRecipientType,
   recipientId: string,
@@ -286,7 +364,7 @@ export async function sendMaxMessage(
   const url = new URL('/messages', MAX_API_BASE_URL);
   url.searchParams.set(recipientType === 'USER' ? 'user_id' : 'chat_id', normalizedRecipientId);
 
-  const { leadSpeechUrl, ...message } = payload;
+  const { leadSpeechUrl, photos, ...message } = payload;
   if (leadSpeechUrl && message.attachments?.length) {
     const enabled = await import('@/lib/publication-speech-config')
       .then(module => module.readPublicationSpeechEnabled())
@@ -300,19 +378,28 @@ export async function sendMaxMessage(
     }
   }
 
+  const imageAttachments = photos?.length
+    ? (await Promise.all(photos.slice(0, 6).map(photo => uploadMaxImage(token, photo)))).filter((item): item is MaxImageAttachment => item !== null)
+    : [];
+
   let response: Response;
-  try {
-    response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: token,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(message),
-      signal: AbortSignal.timeout(10_000),
-    });
-  } catch {
-    throw new MaxBotApiError('MAX API временно недоступен', 503, true);
+  if (imageAttachments.length > 0) {
+    const withImages = { ...message, attachments: [...imageAttachments, ...(message.attachments ?? [])] };
+    response = await postMaxMessage(url, token, withImages);
+    if (response.status === 400) {
+      const errBody = await response.json().catch(() => null) as { code?: string; message?: string } | null;
+      const errText = `${errBody?.code || ''} ${errBody?.message || ''}`.toLowerCase();
+      if (errText.includes('attachment.not.ready') || errText.includes('not.ready')) {
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        response = await postMaxMessage(url, token, withImages);
+      }
+      if (response.status === 400) {
+        // Если MAX отклонил вложения изображений, доставляем текстовое объявление с кнопками.
+        response = await postMaxMessage(url, token, message);
+      }
+    }
+  } else {
+    response = await postMaxMessage(url, token, message);
   }
 
   if (!response.ok) {

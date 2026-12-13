@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import { LeadPhotos } from '@/components/cards/LeadPhotos';
+import { LeadEngagement } from '@/components/cards/LeadEngagement';
 import { Database, Filter, MoreVertical, Search, CheckCircle, Clock, Archive, Trash2, Loader2, AlertCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -285,9 +287,15 @@ export default function AdminLeadsPage() {
             {selectedLead.moderationReason && <p className="mb-4 rounded-lg border border-red-900 bg-red-950/40 px-3 py-2 text-xs text-red-300">
               {selectedLead.moderationReason}
             </p>}
+            <LeadPhotos photos={selectedLead.media} />
             <div className="bg-zinc-950 border border-zinc-800 rounded-lg p-4 text-xs sm:text-sm text-zinc-300 whitespace-pre-wrap max-h-[50vh] overflow-y-auto leading-relaxed font-normal">
               {selectedLead.rawText}
             </div>
+            {selectedLead.category?.showReactions && (
+              <div className="mt-4">
+                <LeadEngagement value={selectedLead.sourceEngagement} />
+              </div>
+            )}
             
             <div className="mt-5 flex items-center justify-between border-t border-zinc-800 pt-5">
                <div className="text-[9px] text-zinc-500 uppercase tracking-widest flex flex-col gap-1 font-bold">

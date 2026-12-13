@@ -76,7 +76,7 @@ def enrich_engagement(page, messages):
                         reaction.pop('image', None)
                     else:
                         image_budget -= len(image)
-                message['engagement'] = engagement
+                message['engagement'] = {**message.get('engagement', {}), **engagement}
     except Exception:
         # Недоступная статистика не останавливает получение текста и фотографий.
         pass

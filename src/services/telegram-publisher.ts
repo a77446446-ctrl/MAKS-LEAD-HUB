@@ -3,6 +3,8 @@ import 'server-only';
 import type { Prisma } from '@prisma/client';
 import { getAppOrigin } from '@/lib/app-origin';
 import { readTelegramPublishingConfig } from '@/lib/instance-config';
+import { MAX_LEAD_PHOTOS } from '@/lib/lead-media';
+import { readReadyLeadPhotos } from '@/lib/lead-photo-files';
 import { readPublicationSpeechEnabled } from '@/lib/publication-speech-config';
 import { prisma } from '@/lib/prisma';
 import { sendTelegramPublication, telegramPublicationMessage, TelegramPublishError } from '@/lib/telegram-bot-publishing';
@@ -10,6 +12,8 @@ import { lockTelegramPublication, readTelegramRouting, telegramPublicationFilter
 
 const INTERVAL_MS = 4_000;
 const CLAIM_MS = 30_000;
+const PHOTO_GRACE_MS = 15_000;
+const readyPhoto = { ready: true, mimeType: { startsWith: 'image/' } } satisfies Prisma.LeadMediaWhereInput;
 
 async function claimPublication() {
   return prisma.$transaction(async tx => {
@@ -26,7 +30,15 @@ async function claimPublication() {
     const now = new Date();
     const where: Prisma.LeadWhereInput = {
       status: 'NEW', deletedAt: null, duplicateOfId: null, moderationReason: null,
-      ...filter,
+      AND: [
+        filter,
+        // Парсер прикрепляет фото после записи лида. Даём ему время закончить сохранение.
+        { OR: [
+          { category: { is: { capturePhotos: false } } },
+          { createdAt: { lte: new Date(now.getTime() - PHOTO_GRACE_MS) } },
+          { media: { some: readyPhoto } },
+        ] },
+      ],
     };
 
     await tx.telegramDelivery.updateMany({
@@ -49,6 +61,7 @@ async function claimPublication() {
       select: {
         id: true, title: true, rawText: true, city: true,
         category: { select: { name: true } },
+        media: { where: readyPhoto, orderBy: { position: 'asc' }, take: MAX_LEAD_PHOTOS, select: { id: true, mimeType: true, bytes: true } },
       },
     });
     if (!lead) return null;
@@ -68,11 +81,15 @@ export async function publishNextTelegramLead() {
   if (!claim) return;
 
   const { config, origin } = claim;
-  const speechEnabled = await readPublicationSpeechEnabled().catch(() => false);
+  const [photos, speechEnabled] = await Promise.all([
+    readReadyLeadPhotos(claim.lead.media, 1),
+    readPublicationSpeechEnabled().catch(() => false),
+  ]);
+  const photo = photos[0] ? new Blob([new Uint8Array(photos[0].bytes)], { type: photos[0].mimeType }) : undefined;
   const message = telegramPublicationMessage(claim.lead, origin, speechEnabled, config.appEmojiId);
   let failure: TelegramPublishError | null = null;
   try {
-    await sendTelegramPublication(config.token, config.chatId, message);
+    await sendTelegramPublication(config.token, config.chatId, message, photo);
   } catch (error) {
     failure = error instanceof TelegramPublishError ? error : new TelegramPublishError('Не удалось подтвердить отправку.');
   }

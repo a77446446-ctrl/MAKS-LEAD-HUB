@@ -179,7 +179,7 @@ export function CategoryMediaSettings({ categories, fallbackName, onSaved }: { c
     <label className="flex items-center gap-3 text-sm text-zinc-400"><input type="checkbox" disabled />Сохранять видео исходного сообщения — временно недоступно</label>
     <p className="text-sm text-zinc-400">В режиме «Всё» сообщения без совпадений попадают в рубрику «{fallbackName}». Медиа для них включаются у этой категории. Она появится после первого такого сообщения.</p>
     <p className="text-sm text-zinc-400">Срок бесплатных публикаций задаётся полем «Время жизни» категории: 180 минут — 3 часа, 1440 — сутки. По окончании срока удаляются текст и медиа. Купленные лиды сохраняются по прежним правилам.</p>
-    <p className="text-sm text-zinc-400">До 6 фотографий по 5 МБ на сообщение. Медиа платного лида доступны после покупки.</p>
+    <p className="text-sm text-zinc-400">До 6 фотографий по 5 МБ на сообщение (для видео сохраняется превью-кадр). Фотографии сразу отображаются в ленте, боте и чатах MAX.</p>
     <button type="button" onClick={save} disabled={!hasSelection || busy || unchanged} className="rounded bg-accent px-4 py-3 font-bold text-black disabled:cursor-not-allowed disabled:opacity-40">
       {busy ? 'Сохранение…' : unchanged ? 'Сохранено' : selectedCategories.length > 1 ? `Применить (${selectedCategories.length})` : 'Сохранить медиа'}
     </button>

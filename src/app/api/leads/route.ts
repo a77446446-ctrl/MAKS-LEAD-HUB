@@ -62,7 +62,7 @@ export async function GET(request: Request) {
         title: true,
         rawText: true,
         sourceEngagement: true,
-        media: owned ? { where: { ready: true }, select: { id: true, mimeType: true }, orderBy: { position: "asc" } } : false,
+        media: { where: { ready: true }, select: { id: true, mimeType: true }, orderBy: { position: "asc" }, take: 7 },
         purchases: owned ? { where: { userId: user.id, deletedAt: null }, select: { id: true }, take: 1 } : false,
         phone: true,
         allowContactless: true,
@@ -105,6 +105,7 @@ export async function GET(request: Request) {
         phone: null,
         sourceChat: null,
         isPurchased: false,
+        media,
       };
     }));
   } catch (error) {

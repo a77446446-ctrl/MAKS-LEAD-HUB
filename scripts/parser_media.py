@@ -85,6 +85,50 @@ class MessagePhotos:
         response = self.responses.get(url)
         return response.body() if response else b""
 
+    def _video_preview_bytes(self, group):
+        data_url = group.get("videoDataUrl")
+        if isinstance(data_url, str) and data_url.startswith("data:image/jpeg;base64,"):
+            try:
+                return base64.b64decode(data_url.split(",", 1)[1], validate=True)
+            except Exception:
+                return b""
+        clip = group.get("videoClip")
+        if isinstance(clip, dict) and hasattr(self.page, "screenshot"):
+            try:
+                width = float(clip.get("width", 0))
+                height = float(clip.get("height", 0))
+                if width >= 100 and height >= 60:
+                    return self.page.screenshot(
+                        clip={
+                            "x": max(0.0, float(clip.get("x", 0))),
+                            "y": max(0.0, float(clip.get("y", 0))),
+                            "width": width,
+                            "height": height,
+                        },
+                        type="jpeg",
+                        quality=85,
+                        animations="disabled",
+                    )
+            except Exception:
+                return b""
+        return b""
+
+    def _stage_image(self, directory, message, data, report, total, usage):
+        mime = image_mime(data)
+        if not mime:
+            return total, usage, False, "Фотография не загружена в MAX или имеет неподдерживаемый размер/формат"
+        if total + len(data) > MAX_BATCH_BYTES or usage + len(data) > MAX_STAGING_BYTES:
+            return total, usage, True, "Достигнут лимит временного хранилища фотографий"
+        key = str(uuid.uuid4())
+        with (directory / key).open("xb") as output:
+            os.chmod(directory / key, 0o600)
+            output.write(data)
+        total += len(data)
+        usage += len(data)
+        message.setdefault("photos", []).append({"key": key, "mimeType": mime})
+        report["saved"] += 1
+        return total, usage, False, None
+
     def enrich(self, messages):
         if not messages:
             return
@@ -118,24 +162,24 @@ class MessagePhotos:
                         message["photoError"] = "Достигнут лимит сбора фотографий за один проход"
                         break
                     try:
-                        data = self._bytes(url)
-                        mime = image_mime(data)
-                        if not mime:
-                            message["photoError"] = "Фотография не загружена в MAX или имеет неподдерживаемый размер/формат"
-                            continue
-                        if total + len(data) > MAX_BATCH_BYTES or usage + len(data) > MAX_STAGING_BYTES:
-                            message["photoError"] = "Достигнут лимит временного хранилища фотографий"
+                        total, usage, stop, error = self._stage_image(directory, message, self._bytes(url), report, total, usage)
+                        if error:
+                            message["photoError"] = error
+                        if stop:
                             break
-                        key = str(uuid.uuid4())
-                        with (directory / key).open("xb") as output:
-                            os.chmod(directory / key, 0o600)
-                            output.write(data)
-                        total += len(data)
-                        usage += len(data)
-                        message.setdefault("photos", []).append({"key": key, "mimeType": mime})
-                        report["saved"] += 1
                     except Exception:
                         message["photoError"] = "Не удалось сохранить фотографию; текст сохранится отдельно"
+                if not group["urls"] and (group.get("videoDataUrl") or group.get("videoClip")):
+                    if time.monotonic() < work_deadline and usage < MAX_STAGING_BYTES and total < MAX_BATCH_BYTES:
+                        try:
+                            preview = self._video_preview_bytes(group)
+                            if preview:
+                                report["found"] += 1
+                                total, usage, _, error = self._stage_image(directory, message, preview, report, total, usage)
+                                if error:
+                                    message["photoError"] = error
+                        except Exception:
+                            pass
         except Exception:
             for message in messages:
                 message["photoError"] = "Сбор фотографий недоступен; текст сохранится отдельно"
