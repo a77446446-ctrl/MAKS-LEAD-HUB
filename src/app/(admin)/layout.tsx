@@ -10,6 +10,9 @@ import {
   Users,
   CreditCard,
   Settings,
+  Plug,
+  Link2,
+  Palette,
   ArrowLeft,
   Menu,
   X,
@@ -24,9 +27,9 @@ const adminNav = [
   { icon: Users, label: 'Пользователи', href: '/admin/users' },
   { icon: CreditCard, label: 'Платежи', href: '/admin/payments' },
   { icon: Settings, label: 'Настройки', href: '/admin/settings' },
-  { icon: Settings, label: 'Интеграции', href: '/admin/instance' },
-  { icon: Settings, label: 'MasterSlot', href: '/admin/masterslot' },
-  { icon: Settings, label: 'Бренд', href: '/admin/branding' },
+  { icon: Plug, label: 'Интеграции', href: '/admin/instance' },
+  { icon: Link2, label: 'MasterSlot', href: '/admin/masterslot' },
+  { icon: Palette, label: 'Бренд', href: '/admin/branding' },
 ];
 
 export default function AdminLayout({
