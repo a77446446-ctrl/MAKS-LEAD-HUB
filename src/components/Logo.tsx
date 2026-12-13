@@ -20,34 +20,32 @@ export function Logo({ className, size = 'lg' }: LogoProps) {
     xl: 'text-5xl px-4 py-2',
   };
 
-  const tailSizes = {
-    sm: 'w-[0.4em] h-[0.4em] -bottom-[0.1em] -right-[0.15em]',
-    md: 'w-[0.4em] h-[0.4em] -bottom-[0.1em] -right-[0.15em]',
-    lg: 'w-[0.4em] h-[0.4em] -bottom-[0.1em] -right-[0.15em]',
-    xl: 'w-[0.4em] h-[0.4em] -bottom-[0.1em] -right-[0.15em]',
-  };
-
   return (
-    <div className={cn("flex items-center select-none", className)}>
+    <div className={cn("inline-flex items-stretch select-none", className)}>
       <div className={cn(
-        "bg-[#111] text-white font-black tracking-tighter leading-none rounded-l-lg flex items-center z-10",
+        "bg-[#111] text-white font-black tracking-tighter leading-none rounded-none flex items-center z-10",
         sizes[size]
       )}>
-        П
-        <span className="relative inline-block leading-none">
-          О
-          {/* SVG tail to make the "О" look like a chat bubble */}
-          <svg 
-            className={cn("absolute text-white pointer-events-none drop-shadow-sm", tailSizes[size])} 
-            viewBox="0 0 10 10" 
+        <span className="inline-flex items-baseline gap-[0.04em]">
+          <span>
+            П<span className="sr-only">О</span>
+          </span>
+          <svg
+            className="w-[0.75em] h-[0.90em] -mb-[0.18em] shrink-0"
+            viewBox="0 0 100 120"
             fill="currentColor"
+            aria-hidden="true"
           >
-            <path d="M0,0 L10,0 L5,10 Z" transform="rotate(-15 5 5)" />
+            <path
+              fillRule="evenodd"
+              clipRule="evenodd"
+              d="M18,0 H82 A18,18 0 0 1 100,18 V78 A18,18 0 0 1 82,96 H66 L50,118 L34,96 H18 A18,18 0 0 1 0,78 V18 A18,18 0 0 1 18,0 Z M27,21 A5,5 0 0 0 22,26 V70 A5,5 0 0 0 27,75 H73 A5,5 0 0 0 78,70 V26 A5,5 0 0 0 73,21 Z"
+            />
           </svg>
         </span>
       </div>
       <div className={cn(
-        "bg-accent text-black font-black tracking-tighter leading-none rounded-r-lg -ml-[1px]",
+        "bg-accent text-black font-black tracking-tighter leading-none rounded-none flex items-center -ml-[1px]",
         sizes[size]
       )}>
         ДЕЛАМ
