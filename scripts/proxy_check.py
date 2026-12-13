@@ -6,12 +6,17 @@ import ssl
 import sys
 import urllib.request
 
-import socks
+try:
+    import socks
+except ImportError:
+    socks = None
 
 from proxy_runtime import parse_proxy_url
 
 
 def check_socks5(config):
+    if socks is None:
+        raise ConnectionError("Библиотека PySocks не установлена на сервере")
     connection = socks.create_connection(
         ("web.max.ru", 443),
         timeout=12,
@@ -34,10 +39,11 @@ def check_http(proxy_url):
 
 
 def public_error(error):
-    if isinstance(error, socks.SOCKS5AuthError):
-        return "SOCKS5 отклонил логин или пароль"
-    if isinstance(error, socks.ProxyConnectionError):
-        return "Сервер SOCKS5 недоступен с сервера приложения"
+    if socks is not None:
+        if isinstance(error, socks.SOCKS5AuthError):
+            return "SOCKS5 отклонил логин или пароль"
+        if isinstance(error, socks.ProxyConnectionError):
+            return "Сервер SOCKS5 недоступен с сервера приложения"
     if isinstance(error, socket.gaierror):
         return "Не удалось определить адрес прокси"
     if isinstance(error, (socket.timeout, TimeoutError)):
