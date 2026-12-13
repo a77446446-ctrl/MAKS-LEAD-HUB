@@ -1,4 +1,4 @@
-import { POSITION_API_BASE, decryptPositionApiConfig } from '@/lib/position-api';
+import { POSITION_API_BASE, decryptPositionApiConfig, positionApiThinkingOption } from '@/lib/position-api';
 import { POSITION_API_SETTING_KEY } from '@/lib/security/secret-mask';
 import { AI_PROVIDER_KEY, DEEPSEEK_MODEL, DEEPSEEK_COMPLETIONS_URL } from '@/lib/ai-analysis-settings';
 import { buildLeadTitle } from '@/lib/lead-title';
@@ -175,7 +175,7 @@ export const aiService = {
           if (!apiKey || !modelName) return fallbackScriptParse(rawText, dbCategories, categoryMatch);
           const apiUrl = position ? POSITION_API_BASE + '/chat/completions' : legacy ? 'https://api.openai.com/v1/chat/completions' : DEEPSEEK_COMPLETIONS_URL;
           const response = await fetch(apiUrl, {
-            signal: AbortSignal.timeout(10000),
+            signal: AbortSignal.timeout(position ? 20_000 : 10_000),
             redirect: 'error',
             method: 'POST',
             headers: {
@@ -184,7 +184,7 @@ export const aiService = {
             },
             body: JSON.stringify({
               model: modelName,
-              ...(!legacy && !position ? { thinking: { type: "disabled" } } : {}),
+              ...(position ? positionApiThinkingOption(modelName) : !legacy ? { thinking: { type: "disabled" } } : {}),
               temperature: 0.1, // Строгое соответствие
               messages: [
                 {

@@ -16,7 +16,10 @@ test('выбранный ИИ получает заявку и возвраща�
     if (savedSecret === undefined) delete process.env.AUTH_SESSION_SECRET;
     else process.env.AUTH_SESSION_SECRET = savedSecret;
   });
-  const positionApi = loadTs('src/lib/position-api.ts', { 'server-only': {} });
+  const positionApi = loadTs('src/lib/position-api.ts', {
+    'server-only': {},
+    '@/lib/ai-chat-completion': loadTs('src/lib/ai-chat-completion.ts', {}),
+  });
   const settings = new Map([
     ['maks_ai_enabled', 'true'],
     ['maks_ai_api_key', 'sk-deepseek-test'],

@@ -33,6 +33,8 @@ import {
   Unlock
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { AI_ENABLED_KEY, AI_PROVIDER_KEY, AI_PROVIDERS, isAiProvider } from '@/lib/ai-analysis-settings';
+import { SECRET_MASK } from '@/lib/security/secret-mask';
 import { DeepSeekSettings } from './DeepSeekSettings';
 import { PositionApiSettings } from './PositionApiSettings';
 
@@ -89,6 +91,7 @@ export default function SettingsPage() {
   const [parseTimeEnd, setParseTimeEnd] = useState<string>('23:00');
   const [parseTimeEnabled, setParseTimeEnabled] = useState<boolean>(true);
   const [leadRetentionDays, setLeadRetentionDays] = useState<number>(7);
+  const [lastParserRun, setLastParserRun] = useState(0);
   const [currentParsingChat, setCurrentParsingChat] = useState<string | null>(null);
   const [nextRunSeconds, setNextRunSeconds] = useState<number | null>(null);
   const [settings, setSettings] = useState<Record<string, string>>({});
@@ -109,16 +112,7 @@ export default function SettingsPage() {
 
   useEffect(() => () => authAbortRef.current?.abort(), []);
 
-  const [aiSaving, setAiSaving] = useState(false);
-  async function saveAiOption(key: string, value: string) {
-    setAiSaving(true);
-    try {
-      const response = await fetch('/api/admin/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key, value }) });
-      if (!response.ok) throw new Error();
-      setSettings(previous => ({ ...previous, [key]: value }));
-    } catch { alert('Не удалось сохранить настройку ИИ'); }
-    finally { setAiSaving(false); }
-  }
+  const [aiSelectionDirty, setAiSelectionDirty] = useState(false);
 
   // Proxy state (Split)
   const [proxyProtocol, setProxyProtocol] = useState<'http://' | 'socks5://'>('http://');
@@ -216,6 +210,10 @@ export default function SettingsPage() {
       
       // Фоновое обновление меняет только статистику, сохраняя редактируемые настройки.
       if (silent) {
+          if (settingsMap['maks_parser_last_run']) {
+              const parsedLastRun = parseInt(settingsMap['maks_parser_last_run'], 10);
+              if (Number.isFinite(parsedLastRun) && parsedLastRun > 0) setLastParserRun(parsedLastRun);
+          }
           setParsingChats(prev => {
               try {
                   const dbChats = JSON.parse(settingsMap['maks_parsing_chats'] || '[]');
@@ -326,6 +324,7 @@ export default function SettingsPage() {
       const lastRunStr = settingsMap['maks_parser_last_run'];
       if (lastRunStr) {
           const lastRun = parseInt(lastRunStr, 10);
+          if (Number.isFinite(lastRun) && lastRun > 0) setLastParserRun(lastRun);
           const elapsed = (Date.now() - lastRun) / 1000;
           let remaining = Math.max(interval, 60) - elapsed;
           if (remaining < 0) remaining = 0;
@@ -408,6 +407,9 @@ export default function SettingsPage() {
       };
 
       await saveKey('maks_main_channel', settings['maks_main_channel'] || '');
+      await saveKey(AI_ENABLED_KEY, settings[AI_ENABLED_KEY] || 'false');
+      const provider = settings[AI_PROVIDER_KEY];
+      if (isAiProvider(provider)) await saveKey(AI_PROVIDER_KEY, provider);
       await saveKey('maks_spam_keywords', settings['maks_spam_keywords'] || '');
       await saveKey('maks_monetization_enabled', settings['maks_monetization_enabled'] || 'true');
       await saveKey('maks_welcome_bonus_enabled', settings['maks_welcome_bonus_enabled'] || 'true');
@@ -423,6 +425,7 @@ export default function SettingsPage() {
       }
       setStatus('success');
       setHasUnsavedChanges(false);
+      setAiSelectionDirty(false);
       setTimeout(() => setStatus('idle'), 3000);
       // 2. Sync accounts from files to DB
       await fetch('/api/admin/auth/sessions');
@@ -685,6 +688,7 @@ export default function SettingsPage() {
     finally { 
       setSyncing(false);
       setCurrentParsingChat(null);
+      setLastParserRun(Date.now());
     }
   };
 
@@ -833,6 +837,8 @@ export default function SettingsPage() {
   };
 
   const inputClasses = "w-full bg-zinc-950 border border-zinc-700 rounded-lg py-2 pl-11 pr-4 text-xs font-medium focus:ring-1 focus:ring-black transition-all text-white placeholder:text-zinc-500 outline-none";
+  const aiEnabled = settings[AI_ENABLED_KEY] === 'true';
+  const aiProvider = isAiProvider(settings[AI_PROVIDER_KEY]) ? settings[AI_PROVIDER_KEY] : 'deepseek';
 
   if (!mounted) return null;
   if (loading) return <div className="flex items-center justify-center h-full"><Loader2 className="animate-spin text-accent" size={32} /></div>;
@@ -1075,30 +1081,69 @@ export default function SettingsPage() {
           <div className="mt-6 space-y-5 pt-5 border-t border-zinc-700">
             <div className="space-y-3">
                 <div className="flex items-center justify-between mb-3">
-                  <label className="text-[8px] font-bold text-white uppercase tracking-[0.3em] ml-1">Использовать ИИ для анализа</label>
-                  <button 
-                    disabled={aiSaving}
-                    onClick={() => saveAiOption('maks_ai_enabled', settings.maks_ai_enabled === 'true' ? 'false' : 'true')}
+                  <label htmlFor="ai-analysis" className="text-xs font-semibold text-white">Использовать ИИ для анализа</label>
+                  <button
+                    id="ai-analysis"
+                    type="button"
+                    role="switch"
+                    aria-checked={aiEnabled}
+                    onClick={() => {
+                      setSettings({ ...settings, [AI_ENABLED_KEY]: aiEnabled ? 'false' : 'true', [AI_PROVIDER_KEY]: aiProvider });
+                      setHasUnsavedChanges(true);
+                      setAiSelectionDirty(true);
+                    }}
                     className={cn(
                       "w-10 h-5 rounded-full flex items-center transition-colors px-1 shrink-0",
-                      settings['maks_ai_enabled'] === 'true' ? "bg-accent" : "bg-zinc-700"
+                      aiEnabled ? "bg-accent" : "bg-zinc-700"
                     )}
                   >
                     <div className={cn(
                       "w-3.5 h-3.5 rounded-full bg-black transition-transform",
-                      settings['maks_ai_enabled'] === 'true' ? "translate-x-5" : "translate-x-0"
+                      aiEnabled ? "translate-x-5" : "translate-x-0"
                     )} />
                   </button>
                 </div>
-                {settings.maks_ai_enabled === 'true' && <>
-                  <label className="block text-xs">Провайдер анализа
-                    <select className="ml-3 bg-zinc-900 p-2" value={settings.maks_ai_provider || 'deepseek'} disabled={aiSaving} onChange={event => saveAiOption('maks_ai_provider', event.target.value)}>
-                      <option value="deepseek">DeepSeek</option><option value="position-api">PositionAPI</option>
-                    </select>
-                  </label>
-                  {settings.maks_ai_provider === 'position-api' ? <PositionApiSettings /> : <DeepSeekSettings saved={Boolean(settings.maks_ai_api_key)} onKeySaved={() => setSettings(previous => ({ ...previous, maks_ai_api_key: '********' }))} />}
-                </>}
+                <fieldset disabled={!aiEnabled} className="grid grid-cols-2 gap-1 rounded-lg border border-zinc-700 bg-zinc-950 p-1 disabled:opacity-50">
+                  <legend className="sr-only">Провайдер ИИ</legend>
+                  {AI_PROVIDERS.map(({ id, label }) => (
+                    <label key={id} className="relative">
+                      <input
+                        type="radio"
+                        name="ai-provider"
+                        value={id}
+                        checked={aiProvider === id}
+                        className="peer sr-only"
+                        onChange={() => {
+                          setSettings({ ...settings, [AI_PROVIDER_KEY]: id });
+                          setHasUnsavedChanges(true);
+                          setAiSelectionDirty(true);
+                        }}
+                      />
+                      <span className={cn(
+                        'block cursor-pointer rounded-md px-2 py-2 text-center text-xs font-semibold peer-focus-visible:ring-2 peer-focus-visible:ring-white peer-disabled:cursor-default',
+                        aiProvider === id ? 'bg-accent text-black' : 'text-zinc-400',
+                      )}>
+                        {label}
+                      </span>
+                    </label>
+                  ))}
+                </fieldset>
+                <p className="text-xs text-zinc-400">
+                  {aiEnabled ? 'ИИ определяет рубрику и город. «Целевые» также учитывают оценку и спам.' : 'В обоих режимах действуют локальные правила.'}
+                </p>
+                {aiSelectionDirty && <p className="text-xs text-amber-300" role="status">Сохраните общие настройки, чтобы применить выбор ИИ.</p>}
             </div>
+
+            {aiEnabled && aiProvider === 'deepseek' && (
+              <DeepSeekSettings
+                saved={settings['maks_ai_api_key'] === SECRET_MASK}
+                onKeySaved={() => setSettings(current => ({ ...current, maks_ai_api_key: SECRET_MASK }))}
+              />
+            )}
+
+            {aiEnabled && aiProvider === 'position-api' && (
+              <PositionApiSettings parserRunning={syncing} lastParserRun={lastParserRun} providerSaved={!aiSelectionDirty} />
+            )}
 
             <div className="pt-4 border-t border-zinc-700">
               <div className="flex items-center justify-between mb-3">

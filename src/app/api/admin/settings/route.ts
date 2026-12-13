@@ -1,3 +1,4 @@
+import { AI_ENABLED_KEY, AI_PROVIDER_KEY, isAiProvider } from '@/lib/ai-analysis-settings';
 import { adminGuard } from '@/lib/auth/admin-guard';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
@@ -31,7 +32,7 @@ export async function GET() {
     ]);
     const displaySettings = [...settings, { id: 'runtime-active-target-chats', key: 'maks_active_target_chats', value: JSON.stringify(activeTargetChats) }];
     return NextResponse.json(displaySettings.map((setting) =>
-      isSecretSettingKey(setting.key) ? { ...setting, value: SECRET_MASK } : setting,
+      isSecretSettingKey(setting.key) ? { ...setting, value: setting.value.trim() ? SECRET_MASK : '' } : setting,
     ));
   } catch (error) {
     console.error('Error fetching settings:', error);
@@ -56,6 +57,9 @@ export async function POST(req: NextRequest) {
     if (key.startsWith('instance_env_') || key === 'telegram_publish_since' || key === 'podelam_branding') return NextResponse.json({ error: 'Используйте профильный раздел' }, { status: 400 });
     if (key === POSITION_API_SETTING_KEY || key === MASTERSLOT_FEED_SETTING_KEY) {
       return NextResponse.json({ error: 'Используйте профильный раздел настроек' }, { status: 400 });
+    }
+    if ((key === AI_PROVIDER_KEY && !isAiProvider(value)) || (key === AI_ENABLED_KEY && value !== 'true' && value !== 'false')) {
+      return NextResponse.json({ error: 'Некорректная настройка ИИ' }, { status: 400 });
     }
     if (isSecretSettingKey(key) && value === SECRET_MASK) {
       const existing = await prisma.setting.findUnique({ where: { key } });
