@@ -10,12 +10,20 @@ export async function readBrandingForKey(key: string) {
   return brandingFromStorage(row?.value);
 }
 
+const BRANDING_CACHE_TTL_MS = 30_000;
+let cachedBranding: { value: ReturnType<typeof brandingFromStorage>; expiresAt: number } | null = null;
+
 export const getBranding = cache(async () => {
   if (!process.env.DATABASE_URL) return { ...DEFAULT_BRANDING };
+  if (cachedBranding && cachedBranding.expiresAt > Date.now()) {
+    return cachedBranding.value;
+  }
   try {
-    return await readBrandingForKey(await getBrandingKey());
+    const value = await readBrandingForKey(await getBrandingKey());
+    cachedBranding = { value, expiresAt: Date.now() + BRANDING_CACHE_TTL_MS };
+    return value;
   } catch {
     console.error('[БРЕНД] Настройки временно недоступны');
-    return { ...DEFAULT_BRANDING };
+    return cachedBranding?.value ?? { ...DEFAULT_BRANDING };
   }
 });

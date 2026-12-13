@@ -19,10 +19,10 @@ export default function AdminLeadsPage() {
     const controller = new AbortController();
     fetchLeads(false, controller.signal);
     
-    // Auto-refresh every 10 seconds
+    // Auto-refresh every 30 seconds
     const interval = setInterval(() => {
       fetchLeads(true, controller.signal);
-    }, 10000);
+    }, 30000);
     
     // Close menu on outside click
     const handleClickOutside = (event: MouseEvent) => {
@@ -41,7 +41,7 @@ export default function AdminLeadsPage() {
   const fetchLeads = async (silent = false, signal?: AbortSignal) => {
     try {
       if (!silent) setLoading(true);
-      const res = await fetch('/api/admin/leads?take=500' + (activeTab === 'SPAM' ? '&status=SPAM' : ''), { signal });
+      const res = await fetch('/api/admin/leads?take=200' + (activeTab === 'SPAM' ? '&status=SPAM' : ''), { signal });
       const data = await res.json();
       if (!signal?.aborted) setLeads(Array.isArray(data) ? data : []);
     } catch (err) {

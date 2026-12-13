@@ -9,13 +9,27 @@ export async function GET() {
   const denied = await adminGuard();
   if (denied) return denied;
   try {
-    const settings = await prisma.setting.findMany({ where: { key: { notIn: [POSITION_API_SETTING_KEY, MASTERSLOT_FEED_SETTING_KEY] } } });
-    const activeTargetChats = await prisma.targetChat.findMany({
-      where: { active: true, status: 'ACTIVE' },
-      select: { url: true, parseAll: true },
-    });
-    const displaySettings = settings.filter((setting) => !setting.key.startsWith('instance_env_') && setting.key !== 'telegram_publish_since' && setting.key !== 'podelam_branding' && setting.key !== 'maks_active_target_chats');
-    displaySettings.push({ id: 'runtime-active-target-chats', key: 'maks_active_target_chats', value: JSON.stringify(activeTargetChats) });
+    const [settings, activeTargetChats] = await Promise.all([
+      prisma.setting.findMany({
+        where: {
+          key: {
+            notIn: [
+              POSITION_API_SETTING_KEY,
+              MASTERSLOT_FEED_SETTING_KEY,
+              'telegram_publish_since',
+              'podelam_branding',
+              'maks_active_target_chats',
+            ],
+          },
+          NOT: { key: { startsWith: 'instance_env_' } },
+        },
+      }),
+      prisma.targetChat.findMany({
+        where: { active: true, status: 'ACTIVE' },
+        select: { url: true, parseAll: true },
+      }),
+    ]);
+    const displaySettings = [...settings, { id: 'runtime-active-target-chats', key: 'maks_active_target_chats', value: JSON.stringify(activeTargetChats) }];
     return NextResponse.json(displaySettings.map((setting) =>
       isSecretSettingKey(setting.key) ? { ...setting, value: SECRET_MASK } : setting,
     ));

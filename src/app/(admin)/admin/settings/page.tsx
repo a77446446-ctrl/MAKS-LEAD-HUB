@@ -474,13 +474,38 @@ export default function SettingsPage() {
       }
 
       const deadline = Date.now() + 6 * 60_000;
+      let transientErrors = 0;
       while (Date.now() < deadline) {
         if (controller.signal.aborted) throw new DOMException('Авторизация отменена', 'AbortError');
-        const statusResponse = await fetch(`/api/admin/auth/status?id=${encodeURIComponent(data.accountId)}`, {
-          cache: 'no-store',
-          signal: controller.signal,
-        });
-        const statusData = await statusResponse.json() as { state?: string; qrUrl?: string; message?: string; error?: string; account?: MaksSession };
+        let statusResponse: Response;
+        try {
+          statusResponse = await fetch(`/api/admin/auth/status?id=${encodeURIComponent(data.accountId)}`, {
+            cache: 'no-store',
+            signal: controller.signal,
+          });
+        } catch (fetchErr) {
+          if (controller.signal.aborted) throw fetchErr;
+          transientErrors += 1;
+          if (transientErrors >= 5) throw new Error('Сервер временно недоступен. Попробуйте повторить вход.');
+          await new Promise((resolve) => window.setTimeout(resolve, 2_000));
+          continue;
+        }
+        const rawText = await statusResponse.text();
+        let statusData: { state?: string; qrUrl?: string; message?: string; error?: string; account?: MaksSession } | null = null;
+        try {
+          statusData = JSON.parse(rawText) as { state?: string; qrUrl?: string; message?: string; error?: string; account?: MaksSession };
+        } catch {
+          statusData = null;
+        }
+        if (!statusData) {
+          transientErrors += 1;
+          if (statusResponse.status >= 500 && transientErrors < 5) {
+            await new Promise((resolve) => window.setTimeout(resolve, 2_000));
+            continue;
+          }
+          throw new Error('Сервер перезапускался или временно не ответил. Попробуйте повторить вход.');
+        }
+        transientErrors = 0;
         if (!statusResponse.ok) throw new Error(statusData.error || 'Не удалось получить статус авторизации');
 
         if (statusData.state === 'qr' && statusData.qrUrl) {
@@ -499,7 +524,7 @@ export default function SettingsPage() {
           throw new Error(statusData.message || 'Авторизация MAX завершилась с ошибкой');
         }
 
-        await new Promise((resolve) => window.setTimeout(resolve, 2_000));
+        await new Promise((resolve) => window.setTimeout(resolve, 1_500));
       }
       throw new Error('Авторизация не завершилась за 6 минут');
     } catch (reason) {
@@ -1383,18 +1408,18 @@ export default function SettingsPage() {
       {/* Серверная QR-авторизация MAX */}
       {authStep !== 'idle' && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-zinc-950/90 p-4 backdrop-blur-sm">
-          <div className="max-h-[92vh] w-full max-w-xl space-y-5 overflow-y-auto rounded-2xl border border-zinc-700 bg-zinc-900 p-5 text-center shadow-2xl sm:p-4 sm:p-6">
+          <div className="max-h-[90vh] w-full max-w-sm space-y-4 overflow-y-auto rounded-2xl border border-zinc-700 bg-zinc-900 p-5 text-center shadow-2xl">
             {authStep === 'starting' && (
-              <div className="space-y-5 py-10">
-                <Loader2 className="mx-auto animate-spin text-accent" size={44} />
-                <div><h2 className="font-bold uppercase text-white">Запускаю защищённый вход MAX</h2><p className="mt-2 text-sm text-zinc-400">Сервер открывает web.max.ru и готовит QR-код. Обычно это занимает до 20 секунд.</p></div>
+              <div className="space-y-4 py-8">
+                <Loader2 className="mx-auto animate-spin text-accent" size={40} />
+                <div><h2 className="text-base font-bold uppercase text-white">Запускаю защищённый вход MAX</h2><p className="mt-2 text-xs text-zinc-400">Сервер открывает web.max.ru и готовит QR-код. Обычно это занимает до 20 секунд.</p></div>
               </div>
             )}
             {authStep === 'qr' && authQR && (
               <>
-                <div><h2 className="text-lg font-bold uppercase text-white">Отсканируйте QR-код</h2><p className="mt-2 text-sm text-zinc-400">Откройте MAX на телефоне и подтвердите вход. Страница обновит QR автоматически.</p></div>
-                <div className="overflow-hidden rounded-xl border border-zinc-700 bg-white p-2">
-                  <Image src={authQR} alt="QR-код авторизации MAX" width={1280} height={800} unoptimized className="mx-auto h-auto max-h-[55vh] w-full object-contain" />
+                <div><h2 className="text-base font-bold uppercase text-white">Отсканируйте QR-код</h2><p className="mt-1.5 text-xs text-zinc-400">Откройте MAX на телефоне и подтвердите вход. QR обновится автоматически.</p></div>
+                <div className="mx-auto w-fit rounded-xl border border-zinc-700 bg-white p-3">
+                  <Image src={authQR} alt="QR-код авторизации MAX" width={240} height={240} unoptimized className="mx-auto h-56 w-56 object-contain [image-rendering:crisp-edges]" />
                 </div>
                 <div className="flex items-center justify-center gap-2 text-xs font-bold text-accent"><Loader2 className="animate-spin" size={14} /> Ожидаю подтверждение входа…</div>
               </>

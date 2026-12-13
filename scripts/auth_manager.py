@@ -37,7 +37,7 @@ async def login_detected(page):
         const text = (document.body?.innerText || '').toLowerCase();
         const loginVisible = /qr[- ]?код|войти|авторизац|сканируйте|номер телефона/.test(text.slice(0, 3000));
         const appVisible = document.querySelectorAll(
-          '[class*="ChatList"], [class*="chat-list"], [class*="Sidebar"], [data-testid*="chat"], input[placeholder*="Поиск"], input[placeholder*="Найти"]'
+          '[class*="ChatList"], [class*="chat-list"], [class*="Sidebar"], [data-testid*="chat"], nav, input[placeholder*="Поиск"], input[placeholder*="Найти"]'
         ).length > 0;
         const storageKeys = [...Object.keys(localStorage), ...Object.keys(sessionStorage)];
         const authStored = storageKeys.some((key) => /token|auth|session/i.test(key));
@@ -46,7 +46,7 @@ async def login_detected(page):
     """)
 
 
-async def capture_qr(page, target):
+async def capture_qr(page, target, allow_fallback=False):
     temporary = target.with_suffix(".png.tmp")
     selectors = [
         '[class*="qr" i] canvas',
@@ -63,6 +63,8 @@ async def capture_qr(page, target):
         locator = page.locator(selector)
         for index in range(min(await locator.count(), 10)):
             item = locator.nth(index)
+            if not await item.is_visible():
+                continue
             box = await item.bounding_box()
             if box and 120 <= box["width"] <= 500 and 120 <= box["height"] <= 500:
                 await item.screenshot(path=str(temporary), animations="disabled", type="png")
@@ -71,12 +73,15 @@ async def capture_qr(page, target):
         if captured:
             break
     if not captured:
+        if not allow_fallback:
+            return False
         # Fallback: crop the center part of the screen where the QR card usually is
         clip = {"x": 340, "y": 100, "width": 600, "height": 600}
         await page.screenshot(path=str(temporary), clip=clip, animations="disabled", type="png")
     os.replace(temporary, target)
     if os.name != "nt":
         os.chmod(target, 0o600)
+    return True
 
 
 async def run(session_id):
@@ -105,15 +110,35 @@ async def run(session_id):
             requested_headless = os.environ.get("PARSER_AUTH_HEADLESS", "true").lower() != "false"
             has_display = os.name == "nt" or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
             headless = requested_headless or not has_display
-            launch_options = {"headless": headless}
-            if headless and os.name != "nt":
-                launch_options["args"] = ["--no-sandbox", "--disable-dev-shm-usage"]
+            launch_options = {
+                "headless": headless,
+                "args": [
+                    "--disable-dev-shm-usage",
+                    "--no-sandbox",
+                    "--disable-gpu",
+                    "--disable-software-rasterizer",
+                    "--disable-extensions",
+                    "--disable-background-networking",
+                    "--disable-background-timer-throttling",
+                    "--disable-client-side-phishing-detection",
+                    "--disable-default-apps",
+                    "--disable-hang-monitor",
+                    "--disable-popup-blocking",
+                    "--disable-prompt-on-repost",
+                    "--disable-sync",
+                    "--metrics-recording-only",
+                    "--no-first-run",
+                    "--safebrowsing-disable-auto-update",
+                    "--mute-audio",
+                ],
+            }
             if proxy:
                 launch_options["proxy"] = proxy
 
             browser = await playwright.chromium.launch(**launch_options)
             context_options = {
                 "viewport": {"width": 1280, "height": 800},
+                "device_scale_factor": 2,
                 "locale": "ru-RU",
                 "ignore_https_errors": True,
             }
@@ -132,30 +157,41 @@ async def run(session_id):
                 except Exception as error:
                     last_error = error
                     if attempt < 2:
-                        await asyncio.sleep(3)
+                        await asyncio.sleep(2)
             if last_error:
                 raise last_error
 
-            await page.wait_for_timeout(2_000)
-            await capture_qr(page, qr_target)
+            # Ждём реального появления QR-кода на странице (до 30 сек), не показывая пустой белый экран.
+            qr_ready = False
+            qr_wait_deadline = time.monotonic() + 30
+            while time.monotonic() < qr_wait_deadline:
+                if await login_detected(page):
+                    break
+                if await capture_qr(page, qr_target, allow_fallback=False):
+                    qr_ready = True
+                    break
+                await asyncio.sleep(0.75)
+
+            if not qr_ready and not await login_detected(page):
+                await capture_qr(page, qr_target, allow_fallback=True)
             write_status(status_target, "qr")
 
             deadline = time.monotonic() + 300
-            next_capture = time.monotonic() + 15
+            next_capture = time.monotonic() + 8
             authorized = False
             while time.monotonic() < deadline:
                 if await login_detected(page):
                     authorized = True
                     break
                 if time.monotonic() >= next_capture:
-                    await capture_qr(page, qr_target)
-                    write_status(status_target, "qr")
-                    next_capture = time.monotonic() + 15
-                await asyncio.sleep(1)
+                    if await capture_qr(page, qr_target, allow_fallback=False):
+                        write_status(status_target, "qr")
+                    next_capture = time.monotonic() + 8
+                await asyncio.sleep(0.75)
             if not authorized:
                 raise TimeoutError("QR-код не подтверждён за 5 минут")
 
-            await asyncio.sleep(4)
+            await asyncio.sleep(2)
             document = {
                 "storage": await context.storage_state(),
                 "meta": {

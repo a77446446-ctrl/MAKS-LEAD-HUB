@@ -50,6 +50,7 @@ export default function AdminLayout({
             <Link
               key={item.href}
               href={item.href}
+              prefetch={false}
               onNavigate={() => setIsMobileMenuOpen(false)}
               aria-current={isActive ? 'page' : undefined}
               className={cn(
