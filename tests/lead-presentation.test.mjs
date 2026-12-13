@@ -132,13 +132,21 @@ test('Целевые сохраняют спам с причиной один р
   assert.equal(saved[0].data.status, 'NEW');
 });
 
-test('Целевые записывают причину модели даже без контакта и не публикуют такой пост', async () => {
+test('Целевые пропускают посты без контакта до ИИ, а спам с причиной сохраняют в Спам', async () => {
   const { run, saved, moderated } = parserHarness();
-  const post = { text: 'Требуются грузчики. Модельный спам в канале' };
-  assert.equal(await run(post, 'chat', 'Источник', false, []), false);
-  assert.equal(saved.length, 0);
+  assert.equal(await run({ text: 'Требуются грузчики. Модельный спам в канале' }, 'chat', 'Источник', false, []), false);
+  assert.equal(moderated.size, 0);
+
+  const localStopPost = { id: 'stop-1', text: 'Требуются грузчики. Реклама без телефона' };
+  assert.equal(await run(localStopPost, 'chat', 'Источник', false, []), false);
   assert.equal(moderated.size, 1);
-  assert.match([...moderated.values()][0].moderationReason, /ИИ распознал спам/);
+  assert.match([...moderated.values()][0].moderationReason, /Стоп-фраза/);
+
+  const modelSpamPost = { id: 'spam-1', text: 'Требуются грузчики. Модельный спам в канале +79991234567' };
+  assert.equal(await run(modelSpamPost, 'chat', 'Источник', false, []), false);
+  assert.equal(saved.length, 0);
+  assert.equal(moderated.size, 2);
+  assert.match([...moderated.values()][1].moderationReason, /ИИ распознал спам/);
 });
 
 test('Целевые сохраняют полные условия вакансии из подходящей рубрики', async () => {

@@ -46,6 +46,11 @@ export function allowsLeadCategory(text: string, category: LeadCategoryRule): bo
   return !keywords(category.minusKeywords).some(keyword => containsKeyword(normalizedText, keyword));
 }
 
+export function categoriesAllowedForLead<T extends LeadCategoryRule>(text: string, categories: T[]): T[] {
+  const normalizedText = normalizeCategoryText(text);
+  return categories.filter((category) => !keywords(category.minusKeywords).some((keyword) => containsKeyword(normalizedText, keyword)));
+}
+
 export function classifyLeadCategory(
   text: string,
   categories: LeadCategoryRule[],

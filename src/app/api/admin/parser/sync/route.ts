@@ -1,66 +1,41 @@
+import { after, NextResponse } from 'next/server';
 import { adminGuard } from '@/lib/auth/admin-guard';
-export const dynamic = 'force-dynamic';
-import { NextResponse } from 'next/server';
+import { acquireParserLease, releaseParserLease } from '@/lib/parser-lease';
 import { prisma } from '@/lib/prisma';
+import { isSameAppOrigin } from '@/lib/same-app-origin';
 import { maxParser } from '@/services/max-parser';
 import { reconcilePayments } from '@/services/yookassa';
 
-export const maxDuration = 300; // 5 minutes timeout
+export const dynamic = 'force-dynamic';
 
-export async function POST() {
+export async function POST(request: Request) {
   const denied = await adminGuard();
   if (denied) return denied;
+  if (!isSameAppOrigin(request)) {
+    return NextResponse.json({ message: 'Запрос с другого сайта запрещён.' }, { status: 403 });
+  }
+
+  let lease: string | null = null;
   try {
-    console.log('Starting manual parser sync...');
-    
-    // Set syncing = true in DB and update last run time
-    const nowStr = Date.now().toString();
-    await prisma.setting.upsert({
-      where: { key: 'syncing' },
-      update: { value: 'true' },
-      create: { key: 'syncing', value: 'true' }
-    });
-    await prisma.setting.upsert({
-      where: { key: 'maks_parser_last_run' },
-      update: { value: nowStr },
-      create: { key: 'maks_parser_last_run', value: nowStr }
-    });
+    lease = await acquireParserLease();
+    if (!lease) return NextResponse.json({ running: true, alreadyRunning: true }, { status: 202 });
 
-    // Background YooKassa reconciliation
-    try {
-      const reconciled = await reconcilePayments();
-      if (reconciled > 0) console.log(`Reconciled ${reconciled} payments.`);
-    } catch(e) { console.error('Reconciliation error:', e); }
+    const key = 'maks_parser_last_run';
+    const value = Date.now().toString();
+    await prisma.setting.upsert({ where: { key }, update: { value }, create: { key, value } });
 
-    const result = await maxParser.sync();
-    
-    // Set syncing = false in DB
-    await prisma.setting.upsert({
-      where: { key: 'syncing' },
-      update: { value: 'false' },
-      create: { key: 'syncing', value: 'false' }
+    const reservedLease = lease;
+    after(async () => {
+      const [parser, payments] = await Promise.allSettled([
+        maxParser.sync(reservedLease, { trigger: 'manual' }),
+        reconcilePayments(),
+      ]);
+      if (parser.status === 'rejected') console.error('[ПАРСЕР] Не удалось завершить ручной проход');
+      if (payments.status === 'rejected') console.error('[ПЛАТЕЖИ] Не удалось проверить статусы платежей');
     });
-
-    // Save logs to DB so frontend can fetch them
-    if (result.logs && !result.skipped) {
-      await prisma.setting.upsert({
-         where: { key: 'sync_logs' },
-         update: { value: JSON.stringify(result.logs) },
-         create: { key: 'sync_logs', value: JSON.stringify(result.logs) }
-      });
-    }
-
-    console.log('Parser sync result:', result);
-    return NextResponse.json(result);
-  } catch (error) {
-    // Ensure we reset syncing flag on error
-    await prisma.setting.upsert({
-      where: { key: 'syncing' },
-      update: { value: 'false' },
-      create: { key: 'syncing', value: 'false' }
-    });
-    console.error('Error in manual sync:', error);
-    const errorMsg = error instanceof Error ? error.message : String(error);
-    return NextResponse.json({ success: false, message: errorMsg }, { status: 500 });
+    return NextResponse.json({ running: true }, { status: 202 });
+  } catch {
+    if (lease) await releaseParserLease(lease, 'ERROR').catch(() => console.error('[ПАРСЕР] Не удалось снять блокировку'));
+    return NextResponse.json({ message: 'Не удалось запустить парсинг.' }, { status: 500 });
   }
 }

@@ -29,3 +29,5 @@ await import('./deepseek-settings.test.mjs');
 await import('./position-api.test.mjs');
 await import('./commerce-sync.test.mjs');
 await import('./masterslot-feed.test.mjs');
+await import('./settings-persistence.test.mjs');
+await import('./settings-save.test.mjs');

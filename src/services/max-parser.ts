@@ -21,7 +21,8 @@ import { hasActionableLeadContact } from '@/lib/redact-contact';
 import { hasOnlyExpiredLeadDates } from '@/lib/lead-date';
 import { removeSourceChatLinks } from '@/lib/lead-source-link';
 import { createLeadWithDeliveries } from './bot-outbox';
-import { aiService, type ProcessedLead } from './ai';
+import { aiService, type LeadAnalyzer, type ProcessedLead } from './ai';
+import { saveParserChatResults, saveParserProgress } from './parser-chat-results';
 
 type ParserAccount = {
   id: string;
@@ -331,6 +332,7 @@ async function processMessage(
   chatTitle: string,
   parseAll: boolean,
   logs: LogEntry[],
+  analyzer?: Pick<LeadAnalyzer, 'localSpamReason' | 'processLead' | 'recordSaved'>,
 ): Promise<boolean> {
   try {
     const original = message.text.replace(/\u0000/g, '').trim();
@@ -348,7 +350,7 @@ async function processMessage(
       // В режиме «Все» анализ используется только для метаданных и не может отклонить сообщение.
       stableText = original;
       try {
-        processed = await aiService.processLead(stableText, 'all');
+        processed = await (analyzer ? analyzer.processLead(stableText, 'all') : aiService.processLead(stableText, 'all'));
       } catch (error) {
         pushLog(logs, `Обогащение сообщения недоступно, используется категория «Другое»: ${safeParserError(error)}`);
       }
@@ -358,12 +360,6 @@ async function processMessage(
         return false;
       }
       const cleaned = removeSourceChatLinks(cleanMessageText(original, chatTitle), chatUrl);
-      const localSpamReason = await aiService.readLeadSpamReason(cleaned || original);
-      if (localSpamReason) {
-        await saveModeratedMessage({ text: original, fingerprint: spamFingerprint, sourceChat: chatUrl }, localSpamReason);
-        pushLog(logs, 'В «Спам»: ' + localSpamReason);
-        return false;
-      }
       if (original.length <= 15 || original.length >= 2000 || /^\p{L}+$/u.test(original)) {
         await rememberFilteredMessage(fingerprint, chatUrl, message.id);
         return false;
@@ -372,11 +368,12 @@ async function processMessage(
         await rememberFilteredMessage(fingerprint, chatUrl, message.id);
         return false;
       }
-      processed = await aiService.processLead(cleaned, 'targeted');
-      if (processed.isSpam) {
-        const reason = processed.spamReason || 'ИИ распознал спам или рекламу';
-        await saveModeratedMessage({ text: original, fingerprint: spamFingerprint, sourceChat: chatUrl }, reason, processed);
-        pushLog(logs, 'В «Спам»: ' + reason);
+      const localSpamReason = analyzer?.localSpamReason
+        ? analyzer.localSpamReason(cleaned || original)
+        : await aiService.readLeadSpamReason(cleaned || original);
+      if (localSpamReason) {
+        await saveModeratedMessage({ text: original, fingerprint: spamFingerprint, sourceChat: chatUrl }, localSpamReason);
+        pushLog(logs, 'В «Спам»: ' + localSpamReason);
         return false;
       }
       if (hasOnlyExpiredLeadDates(cleaned)) {
@@ -389,7 +386,13 @@ async function processMessage(
         await rememberFilteredMessage(fingerprint, chatUrl, message.id);
         return false;
       }
-
+      processed = await (analyzer ? analyzer.processLead(cleaned, 'targeted') : aiService.processLead(cleaned, 'targeted'));
+      if (processed.isSpam) {
+        const reason = processed.spamReason || 'ИИ распознал спам или рекламу';
+        await saveModeratedMessage({ text: original, fingerprint: spamFingerprint, sourceChat: chatUrl }, reason, processed);
+        pushLog(logs, 'В «Спам»: ' + reason);
+        return false;
+      }
       if (!processed.categoryMatched) {
         pushLog(logs, 'Сообщение пропущено: нет совпадений с активными категориями');
         await rememberFilteredMessage(fingerprint, chatUrl, message.id);
@@ -432,6 +435,7 @@ async function processMessage(
       price: category.leadPrice ?? 100,
       status: 'NEW',
     }, stableText));
+    analyzer?.recordSaved?.(!processed?.analyzedByAi && Boolean(processed?.categoryMatched), !processed?.categoryMatched);
     if (category.capturePhotos && message.photos?.length) {
       try { await attachLeadPhotos(lead.id, message); } catch { pushLog(logs, "Не удалось сохранить фото лида"); }
     }
@@ -581,15 +585,14 @@ async function saveChats(chats: ParserChat[]): Promise<void> {
     lastRunLeadsCount: chat.lastRunLeadsCount,
     lastParsedAt: chat.lastParsedAt,
   }));
-  await prisma.setting.upsert({
-    where: { key: 'maks_parsing_chats' },
-    update: { value: JSON.stringify(legacyChats) },
-    create: { key: 'maks_parsing_chats', value: JSON.stringify(legacyChats) },
-  });
+  await saveParserChatResults(legacyChats);
 }
 
-async function syncWithoutLease(leaseToken: string): Promise<SyncResult> {
+async function syncWithoutLease(leaseToken: string, trigger?: 'auto' | 'manual'): Promise<SyncResult> {
   const logs: LogEntry[] = [];
+  if (trigger === 'auto') pushLog(logs, 'Начинается автопарсинг');
+  else if (trigger === 'manual') pushLog(logs, 'Запущен ручной парсинг');
+  if (logs.length > 0) await saveParserProgress(logs);
   let leadsCount = 0;
   let failedChats = 0;
   try {
@@ -613,6 +616,9 @@ async function syncWithoutLease(leaseToken: string): Promise<SyncResult> {
     }
     if (chats.length === 0) return { success: false, leadsCount: 0, message: 'Список чатов пуст', logs };
 
+    const analyzer = await aiService.prepare();
+    pushLog(logs, analyzer.status);
+
     const maxPerCycle = positiveIntEnv('PARSER_MAX_CHATS_PER_CYCLE', 100, 1, 500);
     const rawCursor = Number.parseInt(cursorSetting?.value || '0', 10);
     const cursor = Number.isFinite(rawCursor) ? Math.max(0, rawCursor) % chats.length : 0;
@@ -621,6 +627,8 @@ async function syncWithoutLease(leaseToken: string): Promise<SyncResult> {
       chat: chats[(cursor + offset) % chats.length],
     }));
     let accountIndex = 0;
+    pushLog(logs, `Начат проход: чатов ${selected.length}`);
+    await saveParserProgress(logs);
 
     for (const item of selected) {
       if (accounts.length === 0) break;
@@ -634,6 +642,8 @@ async function syncWithoutLease(leaseToken: string): Promise<SyncResult> {
         continue;
       }
       if (chatUrl !== originalUrl) item.chat.url = chatUrl;
+      pushLog(logs, `[${item.chat.name}] Начат разбор чата`);
+      await saveParserProgress(logs);
 
       let worker: WorkerResult | null = null;
       const maxAccountAttempts = Math.min(2, accounts.length);
@@ -654,6 +664,7 @@ async function syncWithoutLease(leaseToken: string): Promise<SyncResult> {
         }
         pushLog(logs, `[${item.chat.name}] ${account.name}: ${worker.status}${worker.error ? ` (${worker.error})` : ''}`);
         accounts.splice(accountIndex, 1);
+        await saveParserProgress(logs);
         worker = null;
       }
 
@@ -682,7 +693,7 @@ async function syncWithoutLease(leaseToken: string): Promise<SyncResult> {
 
       let chatLeads = 0;
       for (const message of worker.messages) {
-        if (await processMessage(message, chatUrl, title, item.chat.parseAll, logs)) {
+        if (await processMessage(message, chatUrl, title, item.chat.parseAll, logs, analyzer)) {
           leadsCount += 1;
           chatLeads += 1;
         }
@@ -701,7 +712,9 @@ async function syncWithoutLease(leaseToken: string): Promise<SyncResult> {
         });
       }
       const workerDetail = worker.status === 'EMPTY' && worker.error ? `; ${worker.error}` : '';
-      pushLog(logs, `[${item.chat.name}] сообщений: ${worker.messages.length}, новых лидов: ${chatLeads}${workerDetail}`);
+      pushLog(logs, `Парсинг чата [${item.chat.name}] закончен: сообщений ${worker.messages.length}, новых лидов: ${chatLeads}${workerDetail}`);
+      if (!item.chat.targetId) await saveChats([item.chat]);
+      await saveParserProgress(logs);
       await new Promise((resolve) => setTimeout(resolve, 3000));
     }
 
@@ -712,7 +725,9 @@ async function syncWithoutLease(leaseToken: string): Promise<SyncResult> {
       update: { value: String(nextCursor) },
       create: { key: 'maks_parser_cursor', value: String(nextCursor) },
     });
-    pushLog(logs, `Готово. Лидов: ${leadsCount}; ошибок чатов: ${failedChats}`);
+    const analysisSummary = analyzer.summary();
+    if (analysisSummary) pushLog(logs, analysisSummary);
+    pushLog(logs, `Парсинг закончен. Новых лидов: ${leadsCount}; ошибок чатов: ${failedChats}`);
     if (failedChats > 0) {
       const errorLog = logs.slice().reverse().find(l => l.msg.includes('ERROR') || l.msg.includes('TIMEOUT') || l.msg.includes('PROXY') || l.msg.includes('AUTH') || l.msg.includes('Ошибка'));
       const msg = errorLog ? errorLog.msg.slice(0, 500) : `Сбой в ${failedChats} чатах.`;
@@ -728,17 +743,32 @@ async function syncWithoutLease(leaseToken: string): Promise<SyncResult> {
 }
 
 export const maxParser = {
-  sync: async (): Promise<SyncResult> => {
-    const leaseToken = await acquireParserLease();
+  sync: async (reservedLease?: string, options?: { trigger?: 'auto' | 'manual' }): Promise<SyncResult> => {
+    const leaseToken = reservedLease ?? await acquireParserLease();
     if (!leaseToken) {
       return { success: true, skipped: true, leadsCount: 0, logs: [{ time: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' }), msg: 'Парсер уже выполняется другим процессом', type: 'info' }] };
     }
     let leaseResult = 'ERROR';
+    const heartbeat = setInterval(() => {
+      void refreshParserLease(leaseToken).catch(() => console.error('[ПАРСЕР] Не удалось продлить блокировку прохода'));
+    }, 60_000);
     try {
-      const result = await syncWithoutLease(leaseToken);
+      const result = await syncWithoutLease(leaseToken, options?.trigger);
+      const { message, logs } = result;
+      if (message && !logs.some((log) => log.msg.includes(message))) {
+        pushLog(logs, message, 'error');
+      }
+      await saveParserProgress(logs);
       leaseResult = result.success ? `SUCCESS:${result.leadsCount}` : `FAILED:${result.message || result.failedChats || 0}`;
       return result;
     } finally {
+      clearInterval(heartbeat);
+      const finishedAt = Date.now().toString();
+      await prisma.setting.upsert({
+        where: { key: 'maks_parser_last_run' },
+        update: { value: finishedAt },
+        create: { key: 'maks_parser_last_run', value: finishedAt },
+      }).catch(() => {});
       await releaseParserLease(leaseToken, leaseResult);
     }
   },

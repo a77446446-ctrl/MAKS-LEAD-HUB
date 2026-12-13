@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { verifyBearerSecret } from '@/lib/security/api-secret';
 import { maxParser } from '@/services/max-parser';
+import { acquireParserLease, releaseParserLease } from '@/lib/parser-lease';
 
 export const runtime = 'nodejs';
 
@@ -10,6 +11,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
+  let lease: string | null = null;
   try {
     const autoParseSetting = await prisma.setting.findUnique({ where: { key: 'maks_parser_auto' } });
     if (autoParseSetting?.value !== 'true') {
@@ -47,43 +49,25 @@ export async function POST(request: Request) {
       return NextResponse.json({ skipped: true, message: 'Interval not reached yet' });
     }
 
+    lease = await acquireParserLease();
+    if (!lease) return NextResponse.json({ skipped: true, message: 'Парсер уже работает' });
+    const startedAt = Date.now().toString();
     await prisma.setting.upsert({
       where: { key: 'maks_parser_last_run' },
-      update: { value: now.toString() },
-      create: { key: 'maks_parser_last_run', value: now.toString() },
+      update: { value: startedAt },
+      create: { key: 'maks_parser_last_run', value: startedAt },
     });
 
-    console.log('[CRON API] Time reached. Starting parser...');
-
+    const result = await maxParser.sync(lease, { trigger: 'auto' });
+    const finishedAt = Date.now().toString();
     await prisma.setting.upsert({
-      where: { key: 'syncing' },
-      update: { value: 'true' },
-      create: { key: 'syncing', value: 'true' },
-    });
-
-    const result = await maxParser.sync();
-
-    await prisma.setting.upsert({
-      where: { key: 'syncing' },
-      update: { value: 'false' },
-      create: { key: 'syncing', value: 'false' },
-    });
-
-    if (result.logs && !result.skipped) {
-      await prisma.setting.upsert({
-        where: { key: 'sync_logs' },
-        update: { value: JSON.stringify(result.logs) },
-        create: { key: 'sync_logs', value: JSON.stringify(result.logs) },
-      });
-    }
-
+      where: { key: 'maks_parser_last_run' },
+      update: { value: finishedAt },
+      create: { key: 'maks_parser_last_run', value: finishedAt },
+    }).catch(() => {});
     return NextResponse.json(result);
   } catch (error) {
-    await prisma.setting.upsert({
-      where: { key: 'syncing' },
-      update: { value: 'false' },
-      create: { key: 'syncing', value: 'false' },
-    });
+    if (lease) await releaseParserLease(lease, 'ERROR').catch(() => console.error('[ПАРСЕР] Не удалось снять блокировку'));
     return NextResponse.json({ success: false, message: String(error) }, { status: 500 });
   }
 }

@@ -35,6 +35,10 @@ import {
 import { cn } from '@/lib/utils';
 import { AI_ENABLED_KEY, AI_PROVIDER_KEY, AI_PROVIDERS, isAiProvider } from '@/lib/ai-analysis-settings';
 import { SECRET_MASK } from '@/lib/security/secret-mask';
+import { loadAdminSettings } from '@/lib/load-admin-settings';
+import { saveAdminSettings } from '@/lib/save-admin-settings';
+import { remainingParserSeconds } from '@/lib/parser-countdown';
+import { readSavedParserChats } from '@/lib/parser-settings-view';
 import { DeepSeekSettings } from './DeepSeekSettings';
 import { PositionApiSettings } from './PositionApiSettings';
 
@@ -75,6 +79,24 @@ interface Chat {
   lastParsedAt?: string | null;
 }
 
+type ParserLog = { time: string; msg: string; type: 'info' | 'success' | 'error' };
+
+function readParserLogs(value: unknown): ParserLog[] {
+  if (!Array.isArray(value)) return [];
+  const fallbackTime = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  return value.slice(-50).reverse().flatMap((entry): ParserLog[] => {
+    if (typeof entry === 'string') return [{ time: fallbackTime, msg: entry.slice(0, 500), type: 'info' }];
+    if (!entry || typeof entry !== 'object') return [];
+    const row = entry as Record<string, unknown>;
+    if (typeof row.msg !== 'string') return [];
+    return [{
+      time: typeof row.time === 'string' ? row.time.slice(0, 20) : fallbackTime,
+      msg: row.msg.slice(0, 500),
+      type: row.type === 'success' || row.type === 'error' ? row.type : 'info',
+    }];
+  });
+}
+
 export default function SettingsPage() {
   const [mounted, setMounted] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -84,7 +106,9 @@ export default function SettingsPage() {
     setMounted(true);
   }, []);
 
-  const [syncing, setSyncing] = useState(false);
+  const [parserRunning, setParserRunning] = useState(false);
+  const [startingParser, setStartingParser] = useState(false);
+  const syncing = parserRunning || startingParser;
   const [autoParseEnabled, setAutoParseEnabled] = useState(false);
   const [parseInterval, setParseInterval] = useState<number>(300);
   const [parseTimeStart, setParseTimeStart] = useState<string>('08:00');
@@ -92,12 +116,18 @@ export default function SettingsPage() {
   const [parseTimeEnabled, setParseTimeEnabled] = useState<boolean>(true);
   const [leadRetentionDays, setLeadRetentionDays] = useState<number>(7);
   const [lastParserRun, setLastParserRun] = useState(0);
-  const [currentParsingChat, setCurrentParsingChat] = useState<string | null>(null);
-  const [nextRunSeconds, setNextRunSeconds] = useState<number | null>(null);
+  const serverOffset = useRef(0);
+  const [clock, setClock] = useState(() => Date.now());
+  const nextRunSeconds = remainingParserSeconds(lastParserRun, parseInterval, clock);
+  const [currentParsingChat] = useState<string | null>(null);
   const [settings, setSettings] = useState<Record<string, string>>({});
+  const [targetChats, setTargetChats] = useState<string>();
   const [newChat, setNewChat] = useState('');
   const [parsingChats, setParsingChats] = useState<Chat[]>([]);
   const [status, setStatus] = useState<'idle' | 'success' | 'error'>('idle');
+  const [saveError, setSaveError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [authorizing, setAuthorizing] = useState(false);
   const [sessions, setSessions] = useState<MaksSession[]>([]);
@@ -125,6 +155,9 @@ export default function SettingsPage() {
   const [canBypass, setCanBypass] = useState(false);
   const [proxyLoaded, setProxyLoaded] = useState(false);
   const lastSyncLogsRef = useRef<string | null>(null);
+  const settingsRequestRef = useRef<AbortController | null>(null);
+  const sessionsRequestRef = useRef(false);
+  const settingsLoadedRef = useRef(false);
   const [savedProxyIdentity, setSavedProxyIdentity] = useState('');
   const [hasSavedProxyPassword, setHasSavedProxyPassword] = useState(false);
 
@@ -192,28 +225,65 @@ export default function SettingsPage() {
     fetchSessions();
     setLogs([{ time: new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}), msg: 'Система готова к работе', type: 'info' }]);
     
-    // Auto-refresh stats every 10 seconds (only if no unsaved changes)
+    // Фоновый опрос не должен накапливать запросы при занятом сервере.
     const interval = setInterval(() => {
-      fetchSettings(true);
+      if (document.hidden) return;
+      if (!settingsLoadedRef.current) fetchSettings();
       fetchSessions(true);
-    }, 10000);
+    }, 30000);
     
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      settingsRequestRef.current?.abort();
+      settingsRequestRef.current = null;
+    };
   }, []);
 
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    const controller = new AbortController();
+    fetch('/api/admin/settings?view=target-chats', {
+      cache: 'no-store',
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
+    }).then(async (response) => {
+      if (!response.ok) return;
+      const rows = await response.json() as Setting[];
+      const registry = rows.find((row) => row.key === 'maks_active_target_chats');
+      if (!controller.signal.aborted && registry) setTargetChats(registry.value);
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [settingsLoaded]);
+
+  const nearAutoRun = autoParseEnabled && nextRunSeconds <= 5;
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    const refresh = () => { if (!document.hidden) void fetchSettings(true); };
+    refresh();
+    const interval = setInterval(refresh, syncing || nearAutoRun ? 2000 : 5000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [settingsLoaded, syncing, nearAutoRun]);
+
   const fetchSettings = async (silent = false) => {
+    if (settingsRequestRef.current) return;
+    const controller = new AbortController();
+    settingsRequestRef.current = controller;
+    if (!silent) setLoading(true);
     try {
-      const res = await fetch('/api/admin/settings');
-      const data: Setting[] = await res.json();
+      const data = await loadAdminSettings(controller.signal, silent);
+      if (controller.signal.aborted) return;
       const settingsMap: Record<string, string> = {};
       data.forEach(s => settingsMap[s.key] = s.value);
+      const lastRun = Number(settingsMap['maks_parser_last_run']);
+      setLastParserRun(Number.isFinite(lastRun) && lastRun > 0 ? lastRun : 0);
+      setClock(performance.timeOrigin + performance.now() + serverOffset.current);
       
       // Фоновое обновление меняет только статистику, сохраняя редактируемые настройки.
       if (silent) {
-          if (settingsMap['maks_parser_last_run']) {
-              const parsedLastRun = parseInt(settingsMap['maks_parser_last_run'], 10);
-              if (Number.isFinite(parsedLastRun) && parsedLastRun > 0) setLastParserRun(parsedLastRun);
-          }
+          setParserRunning(settingsMap['syncing'] === 'true');
           setParsingChats(prev => {
               try {
                   const dbChats = JSON.parse(settingsMap['maks_parsing_chats'] || '[]');
@@ -230,16 +300,10 @@ export default function SettingsPage() {
             try {
               const loadedLogs = JSON.parse(settingsMap['sync_logs']);
               if (Array.isArray(loadedLogs) && loadedLogs.length > 0) {
-                let newLogs = [];
-                if (typeof loadedLogs[0] === 'string') {
-                  const fallbackTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-                  newLogs = [...loadedLogs].reverse().map((msg: string) => ({ time: fallbackTime, msg, type: 'info' as const }));
-                } else {
-                  newLogs = [...loadedLogs].reverse();
-                }
+                const newLogs = readParserLogs(loadedLogs);
                 setLogs(prev => {
                   const merged = [...prev];
-                  // Keep local-only logs (like proxy checks) that are newer than the DB logs
+                  // Сохраняем до 5 последних локальных событий браузера поверх логов БД.
                   const isDbLog = (log: any) => newLogs.some((nl: any) => nl.msg === log.msg && nl.time === log.time);
                   const localRecent = merged.filter(m => !isDbLog(m)).slice(0, 5);
                   return [...localRecent, ...newLogs].slice(0, 50);
@@ -250,16 +314,17 @@ export default function SettingsPage() {
           return;
       }
 
+      // Проверяем список чатов до обновления формы: битый JSON не заменяет очередь пустой.
+      readSavedParserChats(settingsMap['maks_parsing_chats']);
       setSettings(settingsMap);
+      setAiSelectionDirty(false);
       if (settingsMap['maks_parsing_chats']) {
         try { 
             let chats = JSON.parse(settingsMap['maks_parsing_chats']); 
-            let changed = false;
             chats = chats.map((c: any) => {
                 let url = typeof c === 'string' ? c : c.url;
                 if (url.includes('max.ru') && !url.includes('web.max.ru')) {
                     url = url.replace('max.ru', 'web.max.ru');
-                    changed = true;
                 }
                 let name = typeof c === 'string' ? 'Новый чат' : c.name;
                 if (name && (name.includes('Новый чат') || name.includes('MAX') || name.includes('непрочитан') || name.includes('сообщен') || name.includes('Синхронизация'))) {
@@ -271,7 +336,6 @@ export default function SettingsPage() {
                         const slug = parts[parts.length-1] || parts[parts.length-2] || 'Чат';
                         name = slug.replace(/_/g, ' ').replace(/-/g, ' ').split(' ').map((w:string) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
                     }
-                    changed = true;
                 }
                 if (typeof c === 'string') return { name, url, parseAll: true, lastRunLeadsCount: null, lastParsedAt: null };
                 return {
@@ -283,16 +347,7 @@ export default function SettingsPage() {
                 };
             });
             setParsingChats(chats);
-            
-            // Auto-save fixed chats to DB
-            if (changed) {
-                fetch('/api/admin/settings', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ key: 'maks_parsing_chats', value: JSON.stringify(chats) }),
-                });
-            }
-        } catch (e) { setParsingChats([]); }
+        } catch (e) { throw new Error('Не удалось прочитать сохранённые чаты. Сохранение заблокировано.'); }
       }
       setAutoParseEnabled(settingsMap['maks_parser_auto'] === 'true');
       const interval = parseInt(settingsMap['maks_parser_interval'] || '300', 10);
@@ -307,46 +362,36 @@ export default function SettingsPage() {
         try {
           const loadedLogs = JSON.parse(settingsMap['sync_logs']);
           if (Array.isArray(loadedLogs) && loadedLogs.length > 0) {
-            let newLogs = [];
-            if (typeof loadedLogs[0] === 'string') {
-              // Legacy format
-              const fallbackTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-              newLogs = [...loadedLogs].reverse().map((msg: string) => ({ time: fallbackTime, msg, type: 'info' as const }));
-            } else {
-              // New format
-              newLogs = [...loadedLogs].reverse();
-            }
+            const newLogs = readParserLogs(loadedLogs);
             setLogs(newLogs.slice(0, 50));
           }
         } catch(e) {}
       }
 
-      const lastRunStr = settingsMap['maks_parser_last_run'];
-      if (lastRunStr) {
-          const lastRun = parseInt(lastRunStr, 10);
-          if (Number.isFinite(lastRun) && lastRun > 0) setLastParserRun(lastRun);
-          const elapsed = (Date.now() - lastRun) / 1000;
-          let remaining = Math.max(interval, 60) - elapsed;
-          if (remaining < 0) remaining = 0;
-          setNextRunSeconds(Math.floor(remaining));
-      } else if (!silent) {
-          // If it's missing (never run), save the current time to DB so countdown doesn't reset on every refresh
-          const now = Date.now();
-          fetch('/api/admin/settings', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ key: 'maks_parser_last_run', value: String(now) }),
-          }).catch(console.error);
-          setNextRunSeconds(Math.max(interval, 60));
+      settingsLoadedRef.current = true;
+      setSettingsLoaded(true);
+      setLoadError('');
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      console.error('Failed to fetch settings:', error);
+      if (!silent) {
+        settingsLoadedRef.current = false;
+        setSettingsLoaded(false);
+        setLoadError(error instanceof Error ? error.message : 'Не удалось загрузить сохранённые настройки.');
       }
-    } catch (error) { console.error('Failed to fetch settings:', error); }
-    finally { if (!silent) setLoading(false); }
+    }
+    finally {
+      if (settingsRequestRef.current === controller) settingsRequestRef.current = null;
+      if (!silent) setLoading(false);
+    }
   };
 
   const fetchSessions = async (_silent = false): Promise<MaksSession[] | null> => {
+    if (sessionsRequestRef.current && _silent) return null;
+    sessionsRequestRef.current = true;
     try {
       const url = _silent ? '/api/admin/auth/sessions?sync=false' : '/api/admin/auth/sessions';
-      const res = await fetch(url, { cache: 'no-store' });
+      const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(12_000) });
       const data = await res.json() as { sessions?: MaksSession[]; error?: string };
       if (!res.ok || !Array.isArray(data.sessions)) throw new Error(data.error || 'Сервер не вернул аккаунты');
       setSessions(data.sessions);
@@ -354,6 +399,8 @@ export default function SettingsPage() {
     } catch (error) {
       console.error('Failed to fetch sessions:', error);
       return null;
+    } finally {
+      sessionsRequestRef.current = false;
     }
   };
 
@@ -391,49 +438,45 @@ export default function SettingsPage() {
   };
 
   const handleSave = async () => {
+    if (saving || !settingsLoadedRef.current) return;
     setSaving(true);
     setStatus('idle');
+    setSaveError('');
     try {
-      const saveKey = async (key: string, value: string) => {
-        const res = await fetch('/api/admin/settings', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ key, value }),
-        });
-        if (!res.ok) {
-          const errData = await res.json().catch(() => ({ error: 'Ошибка сервера' }));
-          throw new Error(`Не удалось сохранить ${key}: ${(errData as any).error || res.status}`);
-        }
-      };
+      const batch: { key: string; value: string }[] = [];
+      const saveKey = (key: string, value: string) => { batch.push({ key, value }); };
 
-      await saveKey('maks_main_channel', settings['maks_main_channel'] || '');
-      await saveKey(AI_ENABLED_KEY, settings[AI_ENABLED_KEY] || 'false');
+      saveKey('maks_main_channel', settings['maks_main_channel'] || '');
+      saveKey(AI_ENABLED_KEY, settings[AI_ENABLED_KEY] || 'false');
       const provider = settings[AI_PROVIDER_KEY];
-      if (isAiProvider(provider)) await saveKey(AI_PROVIDER_KEY, provider);
-      await saveKey('maks_spam_keywords', settings['maks_spam_keywords'] || '');
-      await saveKey('maks_monetization_enabled', settings['maks_monetization_enabled'] || 'true');
-      await saveKey('maks_welcome_bonus_enabled', settings['maks_welcome_bonus_enabled'] || 'true');
-      await saveKey('maks_welcome_bonus_amount', settings['maks_welcome_bonus_amount'] || '300');
-      await saveKey('maks_parsing_chats', JSON.stringify(parsingChats));
-      await saveKey('maks_parser_auto', autoParseEnabled ? 'true' : 'false');
-      await saveKey('maks_parser_time_start', parseTimeStart);
-      await saveKey('maks_parser_time_end', parseTimeEnd);
-      await saveKey('maks_parser_time_enabled', parseTimeEnabled ? 'true' : 'false');
+      if (isAiProvider(provider)) saveKey(AI_PROVIDER_KEY, provider);
+      saveKey('maks_spam_keywords', settings['maks_spam_keywords'] || '');
+      saveKey('maks_monetization_enabled', settings['maks_monetization_enabled'] || 'true');
+      saveKey('maks_welcome_bonus_enabled', settings['maks_welcome_bonus_enabled'] || 'true');
+      saveKey('maks_welcome_bonus_amount', settings['maks_welcome_bonus_amount'] || '300');
+      saveKey('maks_parsing_chats', JSON.stringify(parsingChats));
+      saveKey('maks_parser_auto', autoParseEnabled ? 'true' : 'false');
+      saveKey('maks_parser_interval', String(parseInterval));
+      saveKey('lead_retention_days', String(leadRetentionDays));
+      saveKey('maks_parser_time_start', parseTimeStart);
+      saveKey('maks_parser_time_end', parseTimeEnd);
+      saveKey('maks_parser_time_enabled', parseTimeEnabled ? 'true' : 'false');
+      saveKey('maks_connection_mode', canBypass ? 'direct' : 'proxy');
 
-      if (!canBypass && (proxyIP || proxyPort || proxyUser || proxyPass)) {
-        await persistProxyDraft();
-      }
+      await saveAdminSettings(
+        batch,
+        !canBypass && (proxyIP || proxyPort || proxyUser || proxyPass) ? persistProxyDraft : undefined,
+      );
       setStatus('success');
       setHasUnsavedChanges(false);
       setAiSelectionDirty(false);
       setTimeout(() => setStatus('idle'), 3000);
-      // 2. Sync accounts from files to DB
-      await fetch('/api/admin/auth/sessions');
-      
-      addLog('Настройки и аккаунты сохранены', 'success');
+      addLog('Настройки и чаты сохранены', 'success');
     } catch (error) { 
       setStatus('error'); 
-      addLog(`Ошибка сохранения: ${error instanceof Error ? error.message : String(error)}`, 'error');
+      const message = error instanceof Error ? error.message : String(error);
+      setSaveError(message);
+      addLog(`Ошибка сохранения: ${message}`, 'error');
     } finally { setSaving(false); }
   };
 
@@ -589,34 +632,32 @@ export default function SettingsPage() {
     }
   };
 
-  const saveAutoParseSettings = async (enabled: boolean, interval?: number) => {
+  const persistQuickParserSetting = async (key: string, value: string): Promise<boolean> => {
     try {
-      await fetch('/api/admin/settings', {
+      const response = await fetch('/api/admin/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key: 'maks_parser_auto', value: enabled ? 'true' : 'false' }),
+        body: JSON.stringify({ key, value }),
       });
-      if (interval !== undefined) {
-        await fetch('/api/admin/settings', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ key: 'maks_parser_interval', value: String(interval) }),
-        });
-      }
-    } catch (e) {
-      console.error('Failed to save parser settings:', e);
+      if (!response.ok) return false;
+      setSettings((prev) => ({ ...prev, [key]: value }));
+      return true;
+    } catch {
+      return false;
     }
   };
 
-  const handleAutoParseToggle = (enabled: boolean) => {
+  const handleAutoParseToggle = async (enabled: boolean) => {
     setAutoParseEnabled(enabled);
-    saveAutoParseSettings(enabled, parseInterval);
-    if (enabled) {
-      setNextRunSeconds(parseInterval);
+    if (enabled) setClock(performance.timeOrigin + performance.now() + serverOffset.current);
+    const saved = await persistQuickParserSetting('maks_parser_auto', enabled ? 'true' : 'false');
+    if (saved) {
+      addLog(enabled ? 'Авто-парсинг включён и сохранён' : 'Авто-парсинг отключён и сохранён', 'info');
+      void fetchSettings(true);
     } else {
-      setNextRunSeconds(null);
+      setHasUnsavedChanges(true);
+      addLog(enabled ? 'Авто-парсинг включён (нажмите «Сохранить»)' : 'Авто-парсинг отключён (нажмите «Сохранить»)', 'info');
     }
-    addLog(enabled ? 'Авто-парсинг включен' : 'Авто-парсинг отключен', 'info');
   };
 
   const handleRetentionDaysChange = async (days: number) => {
@@ -633,10 +674,14 @@ export default function SettingsPage() {
     }
   };
 
-  const handleIntervalChange = (newInterval: number) => {
+  const handleIntervalChange = async (newInterval: number) => {
     setParseInterval(newInterval);
-    if (autoParseEnabled) {
-      saveAutoParseSettings(true, newInterval);
+    const saved = await persistQuickParserSetting('maks_parser_interval', String(newInterval));
+    if (saved) {
+      addLog(`Интервал автопарсинга: ${newInterval / 60} мин. (сохранено)`, 'info');
+      void fetchSettings(true);
+    } else {
+      setHasUnsavedChanges(true);
       addLog(`Интервал парсинга: ${newInterval / 60} мин.`, 'info');
     }
   };
@@ -647,66 +692,53 @@ export default function SettingsPage() {
   };
 
   const handleSync = async () => {
-    setSyncing(true);
-    setCurrentParsingChat('*');
-    addLog('Запуск парсинга...', 'info');
+    if (syncing) return;
+    setStartingParser(true);
     try {
-      const res = await fetch('/api/admin/parser/sync', { method: 'POST' });
-      if (!res.ok) {
-        addLog(`Ошибка сервера: ${res.status} ${res.statusText}`, 'error');
-        setSyncing(false);
-        setCurrentParsingChat(null);
-        return;
-      }
-      const data = await res.json();
-      
-      if (data.logs && data.logs.length > 0 && !data.skipped) {
-        setLogs(prev => {
-          let newLogs = [];
-          if (typeof data.logs[0] === 'string') {
-            const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-            newLogs = [...data.logs].reverse().map((msg: string) => ({ time, msg, type: data.success ? 'info' as const : 'error' as const }));
-          } else {
-            newLogs = [...data.logs].reverse();
-          }
-          return [...newLogs, ...prev].slice(0, 50);
-        });
-      }
-
-      if (data.success) {
-        if (data.skipped) {
-           addLog(data.message || data.logs?.[0] || 'Парсер уже выполняется в фоновом режиме', 'info');
-        } else {
-           setTimeout(() => addLog(`Готово. Лидов: ${data.leadsCount}`, 'success'), 100);
-        }
-      } else {
-        setTimeout(() => addLog(`Ошибка: ${data.message || 'Сбой парсинга'}`, 'error'), 100);
-      }
-    } catch (error) { 
-      addLog(`Ошибка парсинга: ${error instanceof Error ? error.message : String(error)}`, 'error'); 
-    }
-    finally { 
-      setSyncing(false);
-      setCurrentParsingChat(null);
-      setLastParserRun(Date.now());
+      const res = await fetch('/api/admin/parser/sync', { method: 'POST', signal: AbortSignal.timeout(10_000) });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || data?.running !== true) throw new Error(data?.message || `Сервер вернул ${res.status}`);
+      setParserRunning(true);
+      addLog(data.alreadyRunning ? 'Парсер уже выполняется' : 'Запущен ручной парсинг. Ход работы появится в журнале.', 'info');
+      setTimeout(() => void fetchSettings(true), 1200);
+    } catch (error) {
+      const message = error instanceof Error && error.name !== 'TimeoutError' ? error.message : 'Сервер не подтвердил запуск. Проверьте статус в журнале.';
+      addLog(message, 'error');
+    } finally {
+      setStartingParser(false);
+      void fetchSettings(true);
     }
   };
 
   useEffect(() => {
-    if (!autoParseEnabled || syncing) {
-      if (!autoParseEnabled) setNextRunSeconds(null);
-      return;
+    if (!autoParseEnabled) return;
+    const controller = new AbortController();
+    async function syncClock() {
+      if (document.hidden) return;
+      try {
+        const response = await fetch('/api/admin/settings?runtime=true', {
+          method: 'HEAD',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        const serverTime = Date.parse(response.headers.get('Date') ?? '');
+        if (response.ok && Number.isFinite(serverTime) && !controller.signal.aborted) {
+          serverOffset.current = serverTime - (performance.timeOrigin + performance.now());
+          setClock(serverTime);
+        }
+      } catch {
+        // При временной недоступности используем последнее смещение.
+      }
     }
-
-    const countdown = setInterval(() => {
-      setNextRunSeconds(prev => {
-        if (prev === null) return null;
-        return prev > 0 ? prev - 1 : 0;
-      });
-    }, 1000);
-
-    return () => clearInterval(countdown);
-  }, [autoParseEnabled, syncing]);
+    void syncClock();
+    document.addEventListener('visibilitychange', syncClock);
+    const countdown = setInterval(() => setClock(performance.timeOrigin + performance.now() + serverOffset.current), 1000);
+    return () => {
+      controller.abort();
+      document.removeEventListener('visibilitychange', syncClock);
+      clearInterval(countdown);
+    };
+  }, [autoParseEnabled]);
 
   const isInsideParsingWindow = () => {
     if (!parseTimeEnabled || !parseTimeStart || !parseTimeEnd) return true;
@@ -722,21 +754,6 @@ export default function SettingsPage() {
       return currentMin >= startMin || currentMin <= endMin;
     }
   };
-
-  useEffect(() => {
-    if (nextRunSeconds === 0 && !syncing && autoParseEnabled) {
-      if (sessions.length > 0) {
-        if (isInsideParsingWindow()) {
-          // DO NOT CALL handleSync() from the frontend.
-          // Let the backend cron handle the actual parsing to avoid race conditions.
-          // Just reset the timer.
-        } else {
-          addLog('Вне рабочего времени (МСК). Парсинг отложен.', 'info');
-        }
-      }
-      setNextRunSeconds(parseInterval);
-    }
-  }, [nextRunSeconds, syncing, autoParseEnabled, parseInterval, sessions.length, parseTimeStart, parseTimeEnd, parseTimeEnabled]);
 
   const addChat = async () => {
     if (!newChat) return;
@@ -839,8 +856,19 @@ export default function SettingsPage() {
   const inputClasses = "w-full bg-zinc-950 border border-zinc-700 rounded-lg py-2 pl-11 pr-4 text-xs font-medium focus:ring-1 focus:ring-black transition-all text-white placeholder:text-zinc-500 outline-none";
   const aiEnabled = settings[AI_ENABLED_KEY] === 'true';
   const aiProvider = isAiProvider(settings[AI_PROVIDER_KEY]) ? settings[AI_PROVIDER_KEY] : 'deepseek';
+  const targetedChatsEnabled = hasTargetedChats(parsingChats, targetChats ?? settings['maks_active_target_chats']);
 
   if (!mounted) return null;
+  if (!settingsLoaded && loadError) return (
+    <section className="space-y-4 p-6">
+      <h1 className="text-lg font-bold">Настройки</h1>
+      <p role="alert" className="text-red-400">{loadError}</p>
+      <p className="text-sm text-zinc-400">Сохранённые настройки и очередь чатов пока не загружены.</p>
+      <button type="button" disabled={loading} onClick={() => void fetchSettings()} className="rounded bg-accent px-4 py-2 text-black disabled:opacity-60">
+        {loading ? 'Загружаем…' : 'Повторить загрузку'}
+      </button>
+    </section>
+  );
   if (loading) return <div className="flex items-center justify-center h-full"><Loader2 className="animate-spin text-accent" size={32} /></div>;
 
   return (
@@ -855,9 +883,9 @@ export default function SettingsPage() {
           
           <button 
             onClick={handleSave} 
-            disabled={saving || !hasUnsavedChanges} 
+            disabled={saving || !settingsLoaded || !hasUnsavedChanges} 
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[9px] font-bold uppercase tracking-widest transition-all sm:ml-4 border ${
-              saving || !hasUnsavedChanges
+              saving || !settingsLoaded || !hasUnsavedChanges
                 ? 'bg-zinc-900 border-zinc-800 text-zinc-500 cursor-not-allowed opacity-70'
                 : 'bg-zinc-950 border-zinc-700 text-accent hover:bg-zinc-800'
             }`}
@@ -875,6 +903,14 @@ export default function SettingsPage() {
           </div>
         </button>
       </div>
+      {loadError && (
+        <div role="alert" className="mx-4 mt-4 flex flex-wrap items-center gap-3 rounded-lg border border-red-700 bg-red-950 p-3 text-sm text-red-100 sm:mx-6">
+          <span>{loadError}</span>
+          <button type="button" onClick={() => void fetchSettings()} className="rounded border border-red-400 px-3 py-1 font-bold hover:bg-red-900">Повторить</button>
+        </div>
+      )}
+      {status === 'error' && <p role="alert" className="mx-4 mt-4 rounded-lg border border-red-700 bg-red-950 p-3 text-sm text-red-100 sm:mx-6">{saveError}</p>}
+      {status === 'success' && <p role="status" className="mx-4 mt-4 rounded-lg border border-green-700 bg-green-950 p-3 text-sm text-green-100 sm:mx-6">Настройки и чаты сохранены.</p>}
 
       <div className="grid grid-cols-1 gap-4 rounded-xl xl:grid-cols-2">
         {/* ACCOUNTS CARD */}
@@ -1211,7 +1247,7 @@ export default function SettingsPage() {
                 <ShieldCheck className="absolute left-4 top-3 text-zinc-500" size={12} />
                 <textarea 
                   value={settings['maks_spam_keywords'] || ''}
-                  disabled={!hasTargetedChats(parsingChats, settings['maks_active_target_chats'])}
+                  disabled={!targetedChatsEnabled}
                   aria-describedby="spam-filter-help"
                   onChange={(e) => {
                     setSettings({ ...settings, maks_spam_keywords: e.target.value });
@@ -1222,9 +1258,11 @@ export default function SettingsPage() {
                 />
               </div>
               <p className="text-[9px] text-zinc-500 ml-1 leading-relaxed font-bold mt-2 shrink-0">
-                <span id="spam-filter-help">{hasTargetedChats(parsingChats, settings['maks_active_target_chats'])
+                <span id="spam-filter-help">{targetedChatsEnabled
                   ? 'Введите точные фразы через запятую. В режиме «Целевые» совпадение отправит сообщение в «Лиды → Спам» с причиной даже при выключенном ИИ. В режиме «Всё» стоп-фразы не ограничивают сохранение.'
-                  : 'Не применяется: нет чатов в режиме «ЦЕЛЕВЫЕ». Стоп-слова сохранены.'}</span>
+                  : (targetChats === undefined && settings['maks_active_target_chats'] === undefined
+                    ? 'Загружаем режимы чатов.'
+                    : 'Не применяется: нет чатов в режиме «ЦЕЛЕВЫЕ». Стоп-слова сохранены.')}</span>
               </p>
             </div>
           </div>
@@ -1243,15 +1281,15 @@ export default function SettingsPage() {
             </span>
           </div>
           
-          <div className="bg-zinc-950 p-3 rounded-lg border border-zinc-700 space-y-2 mb-6 flex flex-col shrink-0 min-h-[100px] resize-y overflow-hidden" style={{ resize: 'vertical' }}>
-            <div className="flex-1 space-y-1 overflow-y-auto text-[9px] font-mono font-bold leading-snug text-zinc-400 custom-scrollbar pr-2">
+          <div className="bg-zinc-950 p-3 rounded-lg border border-zinc-700 mb-6 flex flex-col shrink-0 h-[calc(10rem+1.5rem+2px)] min-h-[100px] resize-y overflow-hidden">
+            <div role="region" aria-label="Журнал событий парсинга" tabIndex={0} className="flex-1 min-h-0 overflow-auto text-[9px] font-mono font-bold leading-4 text-zinc-400 custom-scrollbar">
               {logs.length === 0 ? (
                 <div className="text-zinc-600 italic h-full flex items-center justify-center">Ожидание...</div>
               ) : (
                 logs.map((log, i) => (
-                  <div key={i} className={cn("grid grid-cols-[auto_minmax(0,1fr)] items-start gap-2", log.type === 'success' ? "text-green-500" : log.type === 'error' ? "text-red-500" : "")}>
+                  <div key={i} className={cn("flex h-4 items-start gap-2", log.type === 'success' ? "text-green-500" : log.type === 'error' ? "text-red-500" : "")}>
                     <span className="whitespace-nowrap">[{log.time}]</span>
-                    <span className="min-w-0 whitespace-pre-wrap break-words select-text">{log.msg}</span>
+                    <span className="min-w-0 truncate select-text" title={log.msg}>{log.msg}</span>
                   </div>
                 ))
               )}
@@ -1293,7 +1331,8 @@ export default function SettingsPage() {
                 {syncing ? 'РАБОТАЕТ СЕЙЧАС' : 
                  !autoParseEnabled ? 'РУЧНОЙ РЕЖИМ' : 
                  !isInsideParsingWindow() ? 'СТОП' : 
-                 `В ОЧЕРЕДИ ${nextRunSeconds !== null ? `${Math.floor(nextRunSeconds/60)}:${String(nextRunSeconds % 60).padStart(2,'0')}` : ''}`}
+                 nextRunSeconds === 0 ? 'ЗАПУСК АВТОПАРСИНГА...' :
+                 `СЛЕДУЮЩИЙ ЧЕРЕЗ ${Math.floor(nextRunSeconds/60)}:${String(nextRunSeconds % 60).padStart(2,'0')}`}
               </span>
               <select
                 value={parseInterval}
@@ -1436,7 +1475,7 @@ export default function SettingsPage() {
               >
                 <div className="flex items-center justify-center gap-3 w-full">
                   {syncing ? <Loader2 className="animate-spin" size={14} /> : <RefreshCw size={14} />}
-                  <span className="leading-none text-xs sm:text-sm font-bold uppercase">ЗАПУСТИТЬ ПАРСИНГ</span>
+                  <span className="leading-none text-xs sm:text-sm font-bold uppercase">{syncing ? 'ПАРСИНГ В ФОНЕ' : 'ЗАПУСТИТЬ ПАРСИНГ'}</span>
                 </div>
               </button>
             )}

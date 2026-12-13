@@ -7,7 +7,7 @@ export function hasVacancyIntent(text: string): boolean {
 }
 
 /** Причина локального решения для режима «Целевые». */
-export function leadSpamReason(text: string, customWords = '', legacy = false): string | null {
+export function leadSpamReason(text: string, customWords = '', includeCommunityAndResume = true): string | null {
   const lower = text.normalize('NFKC').toLocaleLowerCase('ru-RU').replace(/ё/g, 'е');
   const stop = customWords.split(/[,;\n]+/).map(word => word.normalize('NFKC').trim().toLowerCase().replace(/ё/g, 'е'))
     .find(word => word && lower.includes(word));
@@ -17,11 +17,11 @@ export function leadSpamReason(text: string, customWords = '', legacy = false): 
   }
   if (/^(?:закажите|купите|продаем|предлагаем)\s+(?:платное\s+)?(?:размещение рекламы|рекламн(?:ое место|ый пост)|накрутку подписчиков)/imu.test(lower)
     || /(?:купить рекламу|по вопросам размещения рекламы)\s*[:—–-]/iu.test(lower)
-    || (legacy && /(?:подписывайтесь|наш канал|размещение рекламы|накрутка|раскрутка|переходите.*в чат|переходи.*в чат|оставьте.*объявление|приглашаю.*в чат|вступай.*в чат)/iu.test(lower))) {
+    || (includeCommunityAndResume && /(?:подписывайтесь|наш канал|размещение рекламы|накрутка|раскрутка|переходите.*в чат|переходи.*в чат|оставьте.*объявление|приглашаю.*в чат|вступай.*в чат)/iu.test(lower))) {
     return 'Реклама канала, рекламного размещения или накрутки';
   }
   if (PROMOTION.test(lower)) return 'Рекламное или спам-предложение';
-  if (legacy && !hasVacancyIntent(lower) && RESUME.test(lower)) return 'Соискатель ищет работу или предлагает услуги';
+  if (includeCommunityAndResume && !hasVacancyIntent(lower) && RESUME.test(lower)) return 'Соискатель ищет работу или предлагает услуги';
   return null;
 }
 

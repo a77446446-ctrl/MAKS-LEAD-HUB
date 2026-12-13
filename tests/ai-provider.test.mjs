@@ -20,6 +20,8 @@ test('выбранный ИИ получает заявку и возвраща�
     'server-only': {},
     '@/lib/ai-chat-completion': loadTs('src/lib/ai-chat-completion.ts', {}),
   });
+  const aiChatCompletion = loadTs('src/lib/ai-chat-completion.ts', {});
+  const leadLocation = loadTs('src/lib/lead-location.ts', {});
   const settings = new Map([
     ['maks_ai_enabled', 'true'],
     ['maks_ai_api_key', 'sk-deepseek-test'],
@@ -29,11 +31,13 @@ test('выбранный ИИ получает заявку и возвраща�
   ]);
   const { aiService } = loadTs('src/services/ai.ts', {
     '@/lib/ai-analysis-settings': aiSettings,
+    '@/lib/ai-chat-completion': aiChatCompletion,
     '@/lib/position-api': positionApi,
     '@/lib/security/secret-mask': secretMask,
     '@/lib/lead-category': leadCategory,
     '@/lib/lead-title': leadTitle,
     '@/lib/lead-content': leadContent,
+    '@/lib/lead-location': leadLocation,
     '@/lib/lead-moderation': leadModeration,
     '@/lib/redact-contact': redactContact,
     '@/lib/prisma': {
@@ -68,4 +72,76 @@ test('выбранный ИИ получает заявку и возвраща�
   const fallback = await aiService.processLead(lead);
   assert.equal(fallback.category, 'building');
   assert.equal(requests.length, 2);
+});
+
+test('анализатор отсекает резюме локально и переходит на локальные правила с отчётом после сбоя провайдера', async (context) => {
+  const aiChatCompletion = loadTs('src/lib/ai-chat-completion.ts', {});
+  const leadLocation = loadTs('src/lib/lead-location.ts', {});
+  const positionApi = loadTs('src/lib/position-api.ts', {
+    'server-only': {},
+    '@/lib/ai-chat-completion': aiChatCompletion,
+  });
+  const settings = new Map([
+    ['maks_ai_enabled', 'true'],
+    ['maks_ai_provider', 'deepseek'],
+    ['maks_ai_api_key', 'sk-deepseek-test'],
+    ['maks_spam_keywords', 'стоп-фраза'],
+  ]);
+  const { aiService } = loadTs('src/services/ai.ts', {
+    '@/lib/ai-analysis-settings': aiSettings,
+    '@/lib/ai-chat-completion': aiChatCompletion,
+    '@/lib/position-api': positionApi,
+    '@/lib/security/secret-mask': secretMask,
+    '@/lib/lead-category': leadCategory,
+    '@/lib/lead-title': leadTitle,
+    '@/lib/lead-content': leadContent,
+    '@/lib/lead-location': leadLocation,
+    '@/lib/lead-moderation': leadModeration,
+    '@/lib/redact-contact': redactContact,
+    '@/lib/prisma': {
+      prisma: {
+        setting: { findUnique: async ({ where }) => ({ value: settings.get(where.key) }) },
+        category: {
+          findMany: async () => [
+            { slug: 'building', name: 'Строительство', active: true, plusKeywords: 'каменщик', minusKeywords: 'обучение' },
+          ],
+        },
+      },
+    },
+  });
+
+  let callCount = 0;
+  let shouldFail = false;
+  context.mock.method(globalThis, 'fetch', async () => {
+    callCount += 1;
+    if (shouldFail) return new Response(null, { status: 503 });
+    return Response.json({
+      choices: [{ message: { content: JSON.stringify({ category: 'building', isRelevant: true, isSpam: false, score: 92, city: 'Казань' }) } }],
+      usage: { total_tokens: 150 },
+    });
+  });
+
+  const analyzer = await aiService.prepare();
+  assert.match(analyzer.status, /DeepSeek/);
+
+  // Резюме отсеивается локально без расхода ИИ.
+  const resume = await analyzer.processLead('Ищу работу каменщиком, телефон +79991234567', 'targeted');
+  assert.equal(resume.isSpam, true);
+  assert.match(resume.spamReason, /Соискатель/);
+  assert.equal(callCount, 0);
+
+  // Вакансия с упоминанием Казани получает вердикт модели и токены в сводке.
+  const ok = await analyzer.processLead('В Казани требуется каменщик на объект +79991234567', 'targeted');
+  assert.equal(ok.category, 'building');
+  assert.equal(ok.city, 'Казань');
+  assert.equal(callCount, 1);
+
+  // При сбое провайдера последующие сообщения идут локально без повторных зависаний.
+  shouldFail = true;
+  const degraded1 = await analyzer.processLead('Требуется каменщик, смена 5000 +79991234567', 'targeted');
+  const degraded2 = await analyzer.processLead('Требуется каменщик на завтра +79991234567', 'targeted');
+  assert.equal(degraded1.category, 'building');
+  assert.equal(degraded2.category, 'building');
+  assert.equal(callCount, 2);
+  assert.match(analyzer.summary(), /запросов 2, разобрано 1, токенов модели по ответам: 150.*локальные правила/);
 });
