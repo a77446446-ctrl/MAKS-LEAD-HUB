@@ -190,15 +190,15 @@ export default function AdminLeadsPage() {
                   ))}
                 </div>
                 
-                <table className="hidden xl:table w-full min-w-[900px] text-left">
+                <table className="hidden xl:table w-full min-w-[860px] text-left [overflow-wrap:normal]">
                   <thead className="bg-zinc-900/95 backdrop-blur sticky top-0 z-10 text-[9px] uppercase font-bold text-zinc-400 tracking-[0.2em] border-b border-zinc-800 shadow-sm">
                     <tr>
-                      <th className="px-4 py-3">Лид</th>
-                      <th className="px-3 py-3">Город</th>
-                      <th className="px-3 py-3">Цена</th>
-                      <th className="px-3 py-3">Статус</th>
-                      <th className="px-3 py-3">Время</th>
-                      <th className="px-4 py-3 text-right">Действия</th>
+                      <th className="px-4 py-3 whitespace-nowrap">Лид</th>
+                      <th className="px-3 py-3 whitespace-nowrap">Город</th>
+                      <th className="px-3 py-3 whitespace-nowrap">Цена</th>
+                      <th className="px-3 py-3 whitespace-nowrap">Статус</th>
+                      <th className="px-3 py-3 whitespace-nowrap">Время</th>
+                      <th className="px-4 py-3 text-right whitespace-nowrap">Действия</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-800/50 bg-transparent">
@@ -206,28 +206,28 @@ export default function AdminLeadsPage() {
                     <tr><td colSpan={6} className="text-center py-12 text-zinc-500 font-bold text-xs uppercase tracking-widest">Лидов не найдено</td></tr>
                   ) : filteredLeads.map((lead) => (
                     <tr key={lead.id} className="hover:bg-zinc-800/50 transition-colors group cursor-pointer" onClick={() => setSelectedLead(lead)}>
-                      <td className="px-4 py-3">
-                        <div className="font-bold text-sm text-white group-hover:text-accent transition-colors leading-tight">{lead.title}</div>
+                      <td className="px-4 py-3 min-w-[240px] max-w-[440px] [overflow-wrap:break-word]">
+                        <div className="font-bold text-sm text-white group-hover:text-accent transition-colors leading-tight line-clamp-2">{lead.title}</div>
                         {lead.moderationReason && <p className="mt-1 text-xs text-red-300">{lead.moderationReason}</p>}
                         <div className="text-[9px] text-zinc-500 uppercase tracking-widest mt-1 flex gap-2 items-center font-bold">
-                          <span>ID: {lead.id.substring(0, 8)}</span>
+                          <span className="whitespace-nowrap">ID: {lead.id.substring(0, 8)}</span>
                           {lead.sourceChat && (
-                            <span className="text-zinc-600 truncate max-w-[150px]" title={lead.sourceChat}>
+                            <span className="text-zinc-600 truncate max-w-[180px]" title={lead.sourceChat}>
                               • {lead.sourceChat.replace('https://web.max.ru/', '')}
                             </span>
                           )}
                         </div>
                       </td>
-                      <td className="px-3 py-3 text-xs text-zinc-400 font-bold">{lead.city}</td>
-                      <td className="px-3 py-3 text-sm font-bold text-white">{lead.price}₽</td>
-                      <td className="px-3 py-3">
-                        {lead.status === 'NEW' && <span className="bg-blue-900/30 text-blue-400 text-[9px] font-bold px-2 py-0.5 border border-blue-800 rounded uppercase flex items-center gap-1 w-fit"><Clock size={10}/> Новый</span>}
-                        {lead.status === 'SOLD' && <span className="bg-green-900/30 text-green-400 text-[9px] font-bold px-2 py-0.5 border border-green-800 rounded uppercase flex items-center gap-1 w-fit"><CheckCircle size={10}/> Продан</span>}
-                        {lead.status === 'SPAM' && <span className="bg-red-900/30 text-red-400 text-[9px] font-bold px-2 py-0.5 border border-red-800 rounded uppercase flex items-center gap-1 w-fit"><AlertCircle size={10}/> Спам</span>}
-                        {lead.status === 'ARCHIVED' && <span className="bg-zinc-800 text-zinc-400 text-[9px] font-bold px-2 py-0.5 border border-zinc-700 rounded uppercase flex items-center gap-1 w-fit"><Archive size={10}/> Архив</span>}
+                      <td className="px-3 py-3 text-xs text-zinc-400 font-bold whitespace-nowrap">{lead.city}</td>
+                      <td className="px-3 py-3 text-sm font-bold text-white whitespace-nowrap">{lead.price}₽</td>
+                      <td className="px-3 py-3 whitespace-nowrap">
+                        {lead.status === 'NEW' && <span className="bg-blue-900/30 text-blue-400 text-[9px] font-bold px-2 py-0.5 border border-blue-800 rounded uppercase inline-flex items-center gap-1 whitespace-nowrap"><Clock size={10}/> Новый</span>}
+                        {lead.status === 'SOLD' && <span className="bg-green-900/30 text-green-400 text-[9px] font-bold px-2 py-0.5 border border-green-800 rounded uppercase inline-flex items-center gap-1 whitespace-nowrap"><CheckCircle size={10}/> Продан</span>}
+                        {lead.status === 'SPAM' && <span className="bg-red-900/30 text-red-400 text-[9px] font-bold px-2 py-0.5 border border-red-800 rounded uppercase inline-flex items-center gap-1 whitespace-nowrap"><AlertCircle size={10}/> Спам</span>}
+                        {lead.status === 'ARCHIVED' && <span className="bg-zinc-800 text-zinc-400 text-[9px] font-bold px-2 py-0.5 border border-zinc-700 rounded uppercase inline-flex items-center gap-1 whitespace-nowrap"><Archive size={10}/> Архив</span>}
                       </td>
-                      <td className="px-3 py-3 text-[10px] text-zinc-500 font-bold">{formatTime(lead.createdAt)}</td>
-                      <td className="px-4 py-3 text-right relative">
+                      <td className="px-3 py-3 text-[10px] text-zinc-500 font-bold whitespace-nowrap">{formatTime(lead.createdAt)}</td>
+                      <td className="px-4 py-3 text-right relative whitespace-nowrap">
                         <button onClick={(e) => { e.stopPropagation(); setOpenMenuId(openMenuId === lead.id ? null : lead.id)}} className="p-2.5 hover:bg-zinc-700 text-zinc-400 hover:text-white transition-all border border-transparent hover:border-zinc-600 bg-zinc-800 rounded-lg"><MoreVertical size={14} /></button>
                         
                         {openMenuId === lead.id && (

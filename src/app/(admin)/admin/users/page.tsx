@@ -218,21 +218,21 @@ export default function UsersPage() {
                <h3 className="font-bold text-[10px] uppercase tracking-[0.2em] text-zinc-400">СПИСОК ПОЛЬЗОВАТЕЛЕЙ</h3>
             </div>
             <div className="overflow-x-auto overflow-y-auto max-h-[400px] p-0 custom-scrollbar relative">
-              <table className="w-full min-w-[900px] border-collapse text-left">
+              <table className="w-full min-w-[860px] border-collapse text-left [overflow-wrap:normal]">
                 <thead className="sticky top-0 bg-zinc-900/95 backdrop-blur z-10 shadow-sm">
                   <tr className="border-b border-zinc-800 text-[9px] font-bold uppercase tracking-[0.2em] text-zinc-400">
-                    <th className="px-4 py-3">Пользователь</th><th className="px-3 py-3">Роль</th><th className="px-3 py-3">Баланс</th><th className="px-3 py-3">Рейтинг</th><th className="px-3 py-3">Регистрация</th><th className="px-4 py-3 text-right">Действия</th>
+                    <th className="px-4 py-3 whitespace-nowrap">Пользователь</th><th className="px-3 py-3 whitespace-nowrap">Роль</th><th className="px-3 py-3 whitespace-nowrap">Баланс</th><th className="px-3 py-3 whitespace-nowrap">Рейтинг</th><th className="px-3 py-3 whitespace-nowrap">Регистрация</th><th className="px-4 py-3 text-right whitespace-nowrap">Действия</th>
                   </tr>
                 </thead>
                 <tbody className="text-sm bg-transparent">
                   {filteredUsers.map((user) => (
                     <tr key={user.id} className="group border-b border-zinc-800/50 transition-colors hover:bg-zinc-800/50">
-                      <td className="px-4 py-3"><div className="font-bold text-white group-hover:text-accent">{user.name}</div><div className="mt-1 text-[10px] font-bold uppercase tracking-widest text-zinc-500">{identityLabel(user)}</div></td>
-                      <td className="px-3 py-3"><RoleBadge role={user.role} /></td>
-                      <td className="px-3 py-3 font-bold text-white">{user.balance} ₽</td>
-                      <td className="px-3 py-3 font-bold text-zinc-200"><span className="text-accent">★</span> {user.rating.toFixed(1)}</td>
-                      <td className="px-3 py-3 text-[11px] font-bold uppercase text-zinc-400">{formatDate(user.createdAt)}</td>
-                      <td className="px-4 py-3">
+                      <td className="px-4 py-3 min-w-[200px] [overflow-wrap:break-word]"><div className="font-bold text-white group-hover:text-accent">{user.name}</div><div className="mt-1 text-[10px] font-bold uppercase tracking-widest text-zinc-500">{identityLabel(user)}</div></td>
+                      <td className="px-3 py-3 whitespace-nowrap"><RoleBadge role={user.role} /></td>
+                      <td className="px-3 py-3 font-bold text-white whitespace-nowrap">{user.balance} ₽</td>
+                      <td className="px-3 py-3 font-bold text-zinc-200 whitespace-nowrap"><span className="text-accent">★</span> {user.rating.toFixed(1)}</td>
+                      <td className="px-3 py-3 text-[11px] font-bold uppercase text-zinc-400 whitespace-nowrap">{formatDate(user.createdAt)}</td>
+                      <td className="px-4 py-3 whitespace-nowrap">
                         {user.manageable ? (
                           <div className="flex justify-end gap-2">
                             <button type="button" title="Удалить с возможностью новой регистрации" disabled={Boolean(pendingAction)} onClick={() => void manageUser(user, 'delete')} className="flex h-9 items-center gap-2 rounded-lg border border-zinc-700 px-3 text-[9px] font-bold uppercase text-zinc-300 hover:border-zinc-500 hover:bg-zinc-800 disabled:opacity-50">

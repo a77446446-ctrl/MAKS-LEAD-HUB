@@ -14,21 +14,31 @@ export default function MyLeadsPage() {
   const [myLeads, setMyLeads] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
+  const userId = user?.id;
+
   useEffect(() => {
-    if (user?.id) {
-      const leadQuery = focusedLeadId ? `&leadId=${encodeURIComponent(focusedLeadId)}` : '';
-      fetch(`/api/leads?owned=true&take=200${leadQuery}`)
-        .then(res => res.json())
-        .then(data => {
-          setMyLeads(data);
+    if (!userId) return;
+    const controller = new AbortController();
+    const leadQuery = focusedLeadId ? `&leadId=${encodeURIComponent(focusedLeadId)}` : '';
+    fetch(`/api/leads?owned=true&take=200${leadQuery}`, {
+      cache: 'no-store',
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setMyLeads(Array.isArray(data) ? data : []);
           setLoading(false);
-        })
-        .catch(err => {
+        }
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
           console.error(err);
           setLoading(false);
-        });
-    }
-  }, [user, focusedLeadId]);
+        }
+      });
+    return () => controller.abort();
+  }, [userId, focusedLeadId]);
 
   if (loading) {
     return <div className="flex justify-center items-center h-[50vh]"><Loader2 className="animate-spin text-accent" size={32} /></div>;

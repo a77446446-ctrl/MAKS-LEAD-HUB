@@ -18,12 +18,13 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const [showScrollTop, setShowScrollTop] = useState(false);
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
 
     const loadUser = async () => {
       try {
-        const profileResponse = await fetch('/api/profile', { cache: 'no-store' });
-        if (profileResponse.status === 401 && active) {
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
+        const profileResponse = await fetch('/api/profile', { cache: 'no-store', signal });
+        if (profileResponse.status === 401 && !controller.signal.aborted) {
           const query = new URLSearchParams({ error: 'session_expired' });
           const params = new URLSearchParams(window.location.search);
           const lead = params.get('lead');
@@ -39,29 +40,29 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         const profile = await profileResponse.json() as User;
 
         if (profile.role === 'user') {
-          const acceptanceResponse = await fetch('/api/legal/acceptance', { cache: 'no-store' });
+          const acceptanceResponse = await fetch('/api/legal/acceptance', { cache: 'no-store', signal });
           if (!acceptanceResponse.ok) throw new Error('LEGAL_STATUS_UNAVAILABLE');
           const acceptance = await acceptanceResponse.json() as { accepted?: boolean };
           if (!acceptance.accepted) {
-            if (active) setUser(null);
+            if (!controller.signal.aborted) setUser(null);
             const next = `${window.location.pathname}${window.location.search}`;
             router.replace(`/consent?next=${encodeURIComponent(next)}`);
             return;
           }
         }
 
-        if (active) setUser(profile);
+        if (!controller.signal.aborted) setUser(profile);
       } catch {
-        if (!active) return;
+        if (controller.signal.aborted) return;
         logout();
         router.replace('/login');
       } finally {
-        if (active) setAuthLoading(false);
+        if (!controller.signal.aborted) setAuthLoading(false);
       }
     };
 
     void loadUser();
-    return () => { active = false; };
+    return () => { controller.abort(); };
   }, [logout, router, setUser]);
   useEffect(() => {
     const handleScroll = () => setShowScrollTop(window.scrollY > 300);
