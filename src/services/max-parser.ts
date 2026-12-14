@@ -19,6 +19,8 @@ import { buildParserMessageFingerprint, isTechnicalParserMessage } from '@/lib/p
 import { parserPythonExecutable, parserPythonSpawnError } from '@/lib/python-runtime';
 import { hasActionableLeadContact } from '@/lib/redact-contact';
 import { hasOnlyExpiredLeadDates } from '@/lib/lead-date';
+import { cleanLeadText } from '@/lib/lead-content';
+import { buildLeadContentFingerprint } from '@/lib/lead-identity';
 import { removeSourceChatLinks } from '@/lib/lead-source-link';
 import { createLeadWithDeliveries } from './bot-outbox';
 import { aiService, type LeadAnalyzer, type ProcessedLead } from './ai';
@@ -327,6 +329,40 @@ async function saveModeratedMessage(
   }));
 }
 
+async function findExistingCleanLeadId(
+  cleanFingerprint: string,
+  contentFingerprint: string,
+  chatUrl: string,
+  cleanedSource: string,
+): Promise<string | null> {
+  const existing = await withDbRetry(() => prisma.lead.findFirst({
+    where: {
+      deletedAt: null,
+      moderationReason: null,
+      status: { not: 'SPAM' },
+      OR: [
+        { fingerprint: cleanFingerprint },
+        { contentFingerprint },
+        ...(cleanedSource ? [{ rawText: cleanedSource, sourceChat: chatUrl }] : []),
+      ],
+    },
+    select: { id: true },
+  }));
+  if (existing) return existing.id;
+
+  if (cleanedSource.length >= 20 && typeof prisma.lead.findMany === 'function') {
+    const recent = await withDbRetry(() => prisma.lead.findMany({
+      where: { sourceChat: chatUrl, deletedAt: null, moderationReason: null, status: { not: 'SPAM' } },
+      orderBy: { createdAt: 'desc' },
+      take: 150,
+      select: { id: true, rawText: true },
+    }));
+    const matched = recent.find((item) => cleanLeadText(item.rawText) === cleanedSource);
+    if (matched) return matched.id;
+  }
+  return null;
+}
+
 async function enrichExistingLead(
   existingId: string | null,
   lookup: { fingerprint: string; original: string; chatUrl: string },
@@ -411,10 +447,22 @@ async function processMessage(
       pushLog(logs, 'Сообщение пропущено: пустое, удалённое или служебное');
       return false;
     }
+    const cleanedSource = cleanLeadText(original);
     const fingerprint = buildParserMessageFingerprint(chatUrl, message.id, original);
+    const cleanFingerprint = buildParserMessageFingerprint(chatUrl, undefined, cleanedSource || original);
+    const sourceContentFingerprint = buildLeadContentFingerprint({ rawText: original });
     stageFingerprint = fingerprint;
     if (await parserMessageWasProcessed(fingerprint)) {
       await enrichExistingLead(null, { fingerprint, original, chatUrl }, message, chatTitle, logs);
+      return false;
+    }
+    if (cleanFingerprint !== fingerprint && await parserMessageWasProcessed(cleanFingerprint)) {
+      await enrichExistingLead(null, { fingerprint: cleanFingerprint, original, chatUrl }, message, chatTitle, logs);
+      return false;
+    }
+    const existingCleanLeadId = await findExistingCleanLeadId(cleanFingerprint, sourceContentFingerprint, chatUrl, cleanedSource);
+    if (existingCleanLeadId) {
+      await enrichExistingLead(existingCleanLeadId, { fingerprint, original, chatUrl }, message, chatTitle, logs);
       return false;
     }
 
@@ -482,11 +530,18 @@ async function processMessage(
 
     const category = await resolveCategory(processed?.category || 'other');
     
+    const stableContentFingerprint = buildLeadContentFingerprint({ rawText: stableText });
     const duplicate = await withDbRetry(() => prisma.lead.findFirst({
       where: {
         OR: [
           { fingerprint },
+          ...(cleanFingerprint !== fingerprint ? [{ fingerprint: cleanFingerprint }] : []),
+          { contentFingerprint: stableContentFingerprint },
+          ...(sourceContentFingerprint !== stableContentFingerprint ? [{ contentFingerprint: sourceContentFingerprint }] : []),
           { rawText: original, sourceChat: chatUrl, moderationReason: null, status: { not: 'SPAM' } },
+          ...(cleanedSource && cleanedSource !== original
+            ? [{ rawText: cleanedSource, sourceChat: chatUrl, moderationReason: null, status: { not: 'SPAM' } }]
+            : []),
         ],
       },
       select: { id: true },

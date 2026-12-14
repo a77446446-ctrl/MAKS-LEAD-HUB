@@ -92,11 +92,8 @@ export async function GET(request: Request) {
       const publishedAt = typeof rowEngagement?.publishedAt === 'string' && Number.isFinite(Date.parse(rowEngagement.publishedAt))
         ? rowEngagement.publishedAt
         : null;
-      return { lead, publishedAt, sortMs: publishedAt ? Date.parse(publishedAt) : lead.createdAt.getTime() };
+      return { lead, publishedAt };
     });
-    if (!owned) {
-      withDates.sort((a, b) => b.sortMs - a.sortMs);
-    }
 
     return NextResponse.json(withDates.map(({ lead: { purchases, media, ...lead }, publishedAt }) => {
       const title = buildLeadTitle(lead.rawText, lead.title);

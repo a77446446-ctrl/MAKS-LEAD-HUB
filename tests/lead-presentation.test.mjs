@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import { cleanLeadText } from '../src/lib/lead-display.ts';
 import { leadContentKey } from '../src/lib/lead-content.ts';
+import { buildLeadContentFingerprint } from '../src/lib/lead-identity.ts';
 import { buildLeadTitle } from '../src/lib/lead-title.ts';
 import { hasTargetedChats } from '../src/lib/lead-filter-mode.ts';
 import { removeSourceChatLinks } from '../src/lib/lead-source-link.ts';
@@ -103,6 +104,8 @@ function parserHarness() {
     } },
     createLeadWithDeliveries: async (data, original) => saved.push({ data, original }),
     buildLeadTitle,
+    cleanLeadText,
+    buildLeadContentFingerprint,
   };
   const run = new Function(...Object.keys(dependencies), clean + process + '; return processMessage;')(...Object.values(dependencies));
   return { saved, moderated, run };
@@ -156,6 +159,62 @@ test('Целевые сохраняют полные условия ваканс
   assert.equal(await run({ text: original }, 'chat', 'Источник', false, []), true);
   assert.equal(saved[0].original, original);
   assert.match(saved[0].data.rawText, /Телефон \+79991234567$/);
+});
+
+test('повторный парсинг канала не создаёт дубли при росте просмотров и кнопках в хвосте', async () => {
+  const { readFileSync: _unused } = { readFileSync };
+  void _unused;
+  const source = stripTypeScriptTypes(read('src/services/max-parser.ts'));
+  const clean = source.slice(source.indexOf('function cleanMessageText('), source.indexOf('async function resolveCategory('));
+  const process = source.slice(source.indexOf('async function saveModeratedMessage('), source.indexOf('async function recordAccountResult('));
+  const rows = [];
+  const dependencies = {
+    isTechnicalParserMessage: () => false,
+    buildParserMessageFingerprint: (chat, id, text) => JSON.stringify([chat, id ?? text]),
+    parserMessageWasProcessed: async (fp) => rows.some((row) => row.fingerprint === fp),
+    rememberFilteredMessage: async () => {},
+    hasOnlyExpiredLeadDates: () => false,
+    removeSourceChatLinks,
+    hasActionableLeadContact: () => true,
+    aiService: {
+      readLeadSpamReason: async () => null,
+      processLead: async (text) => ({
+        isSpam: false, score: 85, category: 'other', categoryMatched: true,
+        title: buildLeadTitle(text), cleanedText: cleanLeadText(text),
+      }),
+    },
+    pushLog: () => {}, safeParserError: String,
+    resolveCategory: async () => ({ id: 'other', leadPrice: 50, capturePhotos: false, showReactions: false }),
+    withDbRetry: async (fn) => fn(),
+    prisma: {
+      lead: {
+        findFirst: async () => null,
+        findMany: async ({ where }) => rows.filter((row) => row.sourceChat === where.sourceChat),
+        findUnique: async () => null,
+        upsert: async () => {},
+      },
+    },
+    createLeadWithDeliveries: async (data) => {
+      rows.push({
+        id: `lead-${rows.length + 1}`,
+        fingerprint: data.fingerprint,
+        sourceChat: data.sourceChat,
+        rawText: data.rawText,
+        moderationReason: null,
+        deletedAt: null,
+        status: 'NEW',
+      });
+    },
+    buildLeadTitle,
+    cleanLeadText,
+    buildLeadContentFingerprint,
+  };
+  const run = new Function(...Object.keys(dependencies), clean + process + '; return processMessage;')(...Object.values(dependencies));
+
+  assert.equal(await run({ text: 'Грузчик на склад\nМосква, оплата 4500\n159\n17:01\nРазместить вакансию' }, 'chat-job', 'Работа', true, []), true);
+  assert.equal(await run({ text: 'Грузчик на склад\nМосква, оплата 4500\n205\n17:01\nРазместить вакансию' }, 'chat-job', 'Работа', true, []), false);
+  assert.equal(await run({ text: 'Грузчик на склад\nМосква, оплата 4500' }, 'chat-job', 'Работа', true, []), false);
+  assert.equal(rows.length, 1);
 });
 
 test('активность учитывает найденные чаты и их приоритет над ручными настройками', () => {

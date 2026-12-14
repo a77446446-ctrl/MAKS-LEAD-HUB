@@ -36,8 +36,10 @@ function keywords(value: string | null | undefined): string[] {
 }
 
 function containsKeyword(normalizedText: string, keyword: string): boolean {
-  if (keyword.length > 3) return normalizedText.includes(keyword);
   const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (keyword.length > 3) {
+    return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}`, 'u').test(normalizedText);
+  }
   return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}($|[^\\p{L}\\p{N}])`, 'u').test(normalizedText);
 }
 

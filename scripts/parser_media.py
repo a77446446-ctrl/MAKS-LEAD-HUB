@@ -57,7 +57,15 @@ class MessagePhotos:
             if size > MAX_BYTES:
                 return
             self.responses[response.url] = response
-            while len(self.responses) > 512:
+            request = getattr(response, "request", None)
+            hops = 0
+            while request is not None and hops < 5:
+                req_url = getattr(request, "url", None)
+                if isinstance(req_url, str) and req_url.startswith("https://"):
+                    self.responses[req_url] = response
+                request = getattr(request, "redirected_from", None)
+                hops += 1
+            while len(self.responses) > 1024:
                 del self.responses[next(iter(self.responses))]
         except Exception:
             pass
@@ -141,6 +149,20 @@ class MessagePhotos:
                     if isinstance(match_idx, int) and match_idx >= 0:
                         img_loc = self.page.locator("img").nth(match_idx)
                         return img_loc.screenshot(type="jpeg", quality=92, timeout=1500, animations="disabled")
+                    bg_idx = self.page.evaluate("""(targetUrl) => {
+                      const nodes = Array.from(document.querySelectorAll('.image-placeholder, [style*="background-image"]'));
+                      const idx = nodes.findIndex(node => {
+                        const bg = getComputedStyle(node).backgroundImage || '';
+                        if (!bg.includes(targetUrl)) return false;
+                        const box = node.getBoundingClientRect();
+                        return box.width >= 48 && box.height >= 48;
+                      });
+                      if (idx >= 0) nodes[idx].scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+                      return idx;
+                    }""", url)
+                    if isinstance(bg_idx, int) and bg_idx >= 0:
+                        bg_loc = self.page.locator('.image-placeholder, [style*="background-image"]').nth(bg_idx)
+                        return bg_loc.screenshot(type="jpeg", quality=92, timeout=1500, animations="disabled")
                 except Exception:
                     pass
         return b""

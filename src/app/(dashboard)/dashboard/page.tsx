@@ -195,7 +195,7 @@ export default function DashboardPage() {
         {loading ? (
           <div className="flex justify-center py-20"><Loader2 className="animate-spin text-accent" size={32} /></div>
         ) : filteredLeads.length > 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+          <div className="space-y-4">
             {filteredLeads.map((lead) => (
               <LeadCard
                 speechEnabled={user?.publicationSpeechEnabled}

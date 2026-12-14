@@ -413,7 +413,7 @@ test('медиа отдаётся из резервной копии БД пос
   }
 });
 
-test('шапка карточки показывает реальное время публикации MAX, а без даты подписывает время чата', () => {
+test('шапка показывает время парсинга, в Целевых скрыты комментарии и время чата, а во Все оставлены', () => {
   const leadLocation = loadTs('src/lib/lead-location.ts', {});
   const { LeadText, LeadIcon } = loadTs('src/components/ui/LeadText.tsx', {
     '@/lib/lead-location': leadLocation,
@@ -431,30 +431,47 @@ test('шапка карточки показывает реальное врем
     '@/lib/lead-location': leadLocation,
   });
 
-  const withPublishedAt = renderToStaticMarkup(React.createElement(LeadCard, {
+  const targetedHtml = renderToStaticMarkup(React.createElement(LeadCard, {
     lead: {
-      id: 'lead-pub',
-      title: 'Курьер',
-      rawText: 'Доставка по городу',
-      createdAt: '2026-12-14T13:01:00.000Z',
-      publishedAt: '2026-12-13T15:59:00.000Z',
-      sourceEngagement: { show: true, body: '', views: '2,8K', time: '18:59', reactions: [] },
-      category: { slug: 'other', name: 'Другое' },
+      id: 'lead-targeted',
+      title: 'Грузчик на склад',
+      rawText: 'Москва, оплата 4500',
+      allowContactless: false,
+      createdAt: '2026-12-14T14:44:00.000Z',
+      publishedAt: '2026-12-14T14:01:00.000Z',
+      sourceEngagement: { show: true, body: '', views: '205', time: '17:01', comments: '4', reactions: [{ emoji: '👍', count: '3' }] },
+      category: { slug: 'loaders', name: 'Перевозки и грузчики' },
     },
   }));
-  assert.match(withPublishedAt, />18:59, 13\.12</);
-  assert.doesNotMatch(withPublishedAt, /в чате 18:59/);
+  assert.match(targetedHtml, />17:44, 14\.12</);
+  assert.match(targetedHtml, />205</);
+  assert.match(targetedHtml, />3</);
+  assert.doesNotMatch(targetedHtml, /Комментарии/);
+  assert.doesNotMatch(targetedHtml, /в чате 17:01/);
+  assert.doesNotMatch(targetedHtml, />17:01</);
 
-  const withoutPublishedAt = renderToStaticMarkup(React.createElement(LeadCard, {
+  const allModeHtml = renderToStaticMarkup(React.createElement(LeadCard, {
     lead: {
-      id: 'lead-old',
-      title: 'Курьер',
-      rawText: 'Доставка по городу',
-      createdAt: '2026-12-14T13:01:00.000Z',
-      sourceEngagement: { show: true, body: '', views: '2,8K', time: '18:59', reactions: [] },
+      id: 'lead-all',
+      title: 'Грузчик на склад',
+      rawText: 'Москва, оплата 4500',
+      allowContactless: true,
+      createdAt: '2026-12-14T14:44:00.000Z',
+      publishedAt: '2026-12-14T14:01:00.000Z',
+      sourceEngagement: { show: true, body: '', views: '205', time: '17:01', comments: '4', reactions: [{ emoji: '👍', count: '3' }] },
       category: { slug: 'other', name: 'Другое' },
     },
   }));
-  assert.match(withoutPublishedAt, />16:01, 14\.12</);
-  assert.match(withoutPublishedAt, /в чате 18:59/);
+  assert.match(allModeHtml, />17:44, 14\.12</);
+  assert.match(allModeHtml, /Комментарии: 4/);
+  assert.match(allModeHtml, /в чате 17:01/);
+  assert.match(allModeHtml, />205</);
+});
+
+test('cleanLeadText удаляет кнопку Разместить вакансию вместе со счётчиками и сохраняет обычный текст', () => {
+  const { cleanLeadText } = loadTs('src/lib/lead-display.ts', {});
+  const cleaned = cleanLeadText('Грузчик на склад\nРабота в MAX\n205\n17:01\nРазместить вакансию');
+  assert.equal(cleaned, 'Грузчик на склад\nРабота в MAX');
+  const ordinary = cleanLeadText('Помогаем разместить вакансию в 5 регионах');
+  assert.equal(ordinary, 'Помогаем разместить вакансию в 5 регионах');
 });

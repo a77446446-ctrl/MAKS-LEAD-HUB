@@ -421,6 +421,56 @@ class PhotoTests(unittest.TestCase):
                 self.assertEqual(messages[0]['photos'][0]['mimeType'], 'image/png')
                 self.assertEqual((Path(root) / 'staging' / messages[0]['photos'][0]['key']).read_bytes(), png)
 
+    def test_tail_stripped_text_and_redirect_response_cache(self):
+        png = fixture_png()
+        with tempfile.TemporaryDirectory(prefix='smart-leads-redir-') as root, patch.dict(os.environ, {'PARSER_CAPTURE_PHOTOS': '1', 'LEAD_MEDIA_DIR': root}):
+            with self._page(viewport={'width': 1100, 'height': 600}) as page:
+                collector = MessagePhotos(page)
+                html = '''<style>
+                  .history .messageWrapper { margin-left: 300px; width: 420px; }
+                  .media .tile { width: 220px; height: 140px; }
+                  .media img { display: block; width: 220px; height: 140px; }
+                </style>
+                <div class="history"><div data-index="1"><div class="messageWrapper"><div class="bubbleContent">
+                  <div class="media"><div class="tile"><img src="https://max.ru/final-cdn.png"></div></div>
+                  <div class="text">Грузчик на склад в Москве</div>
+                  <div class="meta">236 17:01</div>
+                  <div class="inlineKeyboard"><button>Разместить вакансию</button></div>
+                </div></div></div></div>'''
+                def respond(route):
+                    url = route.request.url
+                    if url.endswith('/final-cdn.png'):
+                        route.fulfill(status=200, content_type='image/png', body=png)
+                    else:
+                        route.fulfill(status=200, content_type='text/html; charset=utf-8', body=html)
+                page.route('**/*', respond)
+                page.goto('https://max.ru/redirect-fixture', wait_until='networkidle')
+                messages = [{'text': 'Грузчик на склад в Москве\n205\n17:01\nРазместить вакансию', 'domIndex': '1'}]
+                collector.enrich(messages)
+                self.assertIsNone(messages[0].get('photoError'))
+                self.assertEqual(len(messages[0].get('photos', [])), 1)
+                self.assertEqual((Path(root) / 'staging' / messages[0]['photos'][0]['key']).read_bytes(), png)
+
+                # Отдельно проверяем кеширование цепочки редиректов URL при HTTP 302.
+                class FakeRequest:
+                    def __init__(self, url, resource_type='image', redirected_from=None):
+                        self.url = url
+                        self.resource_type = resource_type
+                        self.redirected_from = redirected_from
+
+                class FakeResponse:
+                    status = 200
+                    url = 'https://cdn.example.com/final.jpg'
+                    headers = {'content-type': 'image/jpeg'}
+                    request = FakeRequest(
+                        'https://cdn.example.com/final.jpg',
+                        redirected_from=FakeRequest('https://max.ru/redir.jpg'),
+                    )
+
+                collector._remember(FakeResponse())
+                self.assertIn('https://max.ru/redir.jpg', collector.responses)
+                self.assertIn('https://cdn.example.com/final.jpg', collector.responses)
+
 
 if __name__ == "__main__":
     unittest.main()

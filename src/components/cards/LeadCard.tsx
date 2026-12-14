@@ -67,8 +67,8 @@ export const LeadCard = ({ lead, onBuy, isPurchased, highlighted, speechEnabled,
   // Mask contacts if it's not purchased yet, regardless of price
   const shouldMask = !isPurchased && !isInfo;
   const locationLabel = leadLocationLabel(lead.rawText, lead.city);
-  const publishedValue = lead.publishedAt || lead.sourceEngagement?.publishedAt;
-  const displayDate = publishedValue || lead.createdAt;
+  const showChatMeta = Boolean(lead.allowContactless);
+  const displayDate = lead.createdAt;
   const relativeAge = formatLeadRelativeAge(displayDate);
   const headerTime = formatLeadTimeOnly(displayDate);
 
@@ -192,7 +192,7 @@ export const LeadCard = ({ lead, onBuy, isPurchased, highlighted, speechEnabled,
               </span>
             )}
           </div>
-          <div title={publishedValue ? 'Время публикации в MAX (МСК)' : 'Добавлено в приложение (МСК)'} className="flex items-center text-[#666] text-[11px] font-medium gap-1 ml-2 shrink-0">
+          <div title="Добавлено в приложение (МСК)" className="flex items-center text-[#666] text-[11px] font-medium gap-1 ml-2 shrink-0">
             <Clock size={12} aria-hidden="true" />
             {formatLeadCreatedAt(displayDate)}
           </div>
@@ -229,7 +229,7 @@ export const LeadCard = ({ lead, onBuy, isPurchased, highlighted, speechEnabled,
             emphasized={Boolean(speechEmphasized)}
           />
         </div>}
-        <LeadEngagement value={lead.sourceEngagement} headerTime={headerTime} hasPublishedAt={Boolean(publishedValue)} />
+        <LeadEngagement value={lead.sourceEngagement} headerTime={headerTime} showChatMeta={showChatMeta} />
       </div>
       
       {(locationLabel || (!isInfo && monetizationEnabled)) && (

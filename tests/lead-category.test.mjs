@@ -44,6 +44,14 @@ test('при пересечении выбирается наиболее под
   assert.deepEqual(result.matchedKeywords.sort(), ['ремонт', 'электрик']);
 });
 
+test('поиск плюс-слов проверяет начало слова и не цепляет середину чужих слов', () => {
+  const rules = [
+    { slug: 'drivers', name: 'Водители', plusKeywords: 'водит, прав, дорог', minusKeywords: '' },
+  ];
+  assert.equal(classifyLeadCategory('Руководитель проекта по управлению и оздоровлению', rules).matched, false);
+  assert.equal(classifyLeadCategory('Требуется водитель со своим авто', rules).categorySlug, 'drivers');
+});
+
 test('режим Целевые требует реального совпадения с категорией', () => {
   const parser = read('src/services/max-parser.ts');
   const ai = read('src/services/ai.ts');

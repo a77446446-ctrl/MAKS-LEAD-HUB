@@ -59,9 +59,9 @@ export default function MyLeadsPage() {
       
       <div>
         {myLeads.length > 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+          <div className="space-y-4">
             {myLeads.map((lead) => (
-              <div key={lead.id} className="relative h-full">
+              <div key={lead.id} className="relative">
                 <LeadCard
                   speechEnabled={user?.publicationSpeechEnabled}
                   monetizationEnabled={user?.monetizationEnabled !== false}

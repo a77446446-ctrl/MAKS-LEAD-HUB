@@ -7,12 +7,15 @@ DOM_SCRIPT = Path(__file__).with_name('parser_history_dom.js').read_text(encodin
 
 def latest_messages(page, fallback):
     deadline = time.monotonic() + 15
+    wait_dom_until = time.monotonic() + 4
     previous = None
     stable = 0
     while time.monotonic() < deadline:
         state = page.evaluate('''() => {
           const history = document.querySelector('.history');
-          const scroller = history?.querySelector('.scrollListScrollable');
+          const scroller = history?.querySelector('.scrollListScrollable')
+            || history?.closest('.scrollListScrollable')
+            || (history?.querySelector('.messageWrapper') ? history : null);
           if (!scroller) return null;
           const end = document.querySelector('button[aria-label="В конец"]');
           if (end && end.getBoundingClientRect().width) end.click();
@@ -24,6 +27,9 @@ def latest_messages(page, fallback):
           };
         }''')
         if state is None:
+            if time.monotonic() < wait_dom_until:
+                page.wait_for_timeout(350)
+                continue
             return fallback(page)
         page.wait_for_timeout(350)
         signature = (state['height'], state.get('last'))

@@ -46,9 +46,9 @@ export default function ArchivePage() {
       
       <div>
         {archivedLeads.length > 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+          <div className="space-y-4">
             {archivedLeads.map((lead) => (
-              <div key={lead.id} className="relative h-full opacity-80 hover:opacity-100 transition-opacity">
+              <div key={lead.id} className="relative opacity-80 hover:opacity-100 transition-opacity">
                 <LeadCard
                   speechEnabled={user?.publicationSpeechEnabled}
                   monetizationEnabled={user?.monetizationEnabled !== false}

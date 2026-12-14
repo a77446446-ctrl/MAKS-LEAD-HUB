@@ -6,6 +6,9 @@ async (input) => {
   const boundarySelector = '[data-mid], [role="article"], article, div[data-id], .MessageList .Message, .messageWrapper, [class*="messageItem"], [class*="MessageItem"], [class*="message-item"]';
   const candidateSelector = '[data-mid], [role="article"], article, div[data-id], .MessageList .Message, [class*="Message"], [class*="message"], ' + textSelector;
   const normalize = value => String(value || '').replace(/\s+/g, ' ').trim();
+  const stripUiTail = value => normalize(value)
+    .replace(/(?:\s+(?:разместить вакансию|разместить объявление|опубликовать объявление|подать объявление|предложить новость|оставить комментарий|написать комментарий|подробнее|(?:[01]?\d|2[0-3]):[0-5]\d|\d{1,7}(?:[.,]\d+)?\s*[kкmм]?))+$/iu, '')
+    .trim();
   const textOf = node => normalize(node.innerText || node.textContent);
   const visible = node => { const box = node.getBoundingClientRect(); return box.width > 150 && box.height > 0; };
   const baseExcluded = '[class*="avatar" i], [class*="sticker" i], [class*="emoji" i], [class*="link-preview" i], [class*="linkPreview" i], [class*="urlPreview" i], button.reaction, .reactions';
@@ -54,7 +57,11 @@ async (input) => {
       const inMedia = Boolean(node.closest('.media'));
       const minBoxW = inMedia ? 48 : 100;
       const minBoxH = inMedia ? 48 : 60;
-      if (box.width < minBoxW || box.height < minBoxH) continue;
+      const unreadyMediaNode = inMedia && (
+        node.matches('.image-placeholder')
+        || (node.tagName === 'IMG' && (!node.complete || !node.naturalWidth))
+      ) && getComputedStyle(node).display !== 'none';
+      if (!unreadyMediaNode && (box.width < minBoxW || box.height < minBoxH)) continue;
       const minNatW = 120;
       const minNatH = 80;
 
@@ -138,9 +145,10 @@ async (input) => {
   };
   const inspectOrVideo = container => {
     const state = inspect(container);
-    if (state.urls.length || state.pending.length) return { container, ...state };
+    const hasMediaSlot = Boolean(container.querySelector('.media'));
+    if (state.urls.length || state.pending.length) return { container, hasMediaSlot, ...state };
     const video = inspectVideo(container);
-    return video ? { container, ...video } : { container, ...state };
+    return video ? { container, hasMediaSlot, ...video } : { container, hasMediaSlot, ...state };
   };
   const captureVideoPreview = target => {
     const videoEl = target.tagName === 'VIDEO' ? target : target.querySelector('video');
@@ -182,8 +190,13 @@ async (input) => {
     const bodyText = body ? textOf(body) : '';
     if (isMediaOnly) return !bodyText && Boolean(wrapper.querySelector('.bubbleContent > .media'));
     if (bodyText && expectedTexts.includes(bodyText)) return true;
+    const strippedBody = bodyText ? stripUiTail(bodyText) : '';
+    if (strippedBody && expectedTexts.some(expected => expected === strippedBody || stripUiTail(expected) === strippedBody)) return true;
     const full = textOf(wrapper);
-    return Boolean(full && expectedTexts.includes(full));
+    if (!full) return false;
+    if (expectedTexts.includes(full)) return true;
+    const strippedFull = stripUiTail(full);
+    return Boolean(strippedFull && expectedTexts.some(expected => stripUiTail(expected) === strippedFull));
   };
   const wrapperTime = (wrapper) => {
     const meta = wrapper.querySelector('.bubbleContent > .meta');
@@ -275,7 +288,12 @@ async (input) => {
     const byId = message.id ? candidates.filter(node => visible(node)
       && wrapperHasId(node, message.id)
       && (isMediaOnly || expectedTexts.some(expected => textOf(node).includes(expected)))) : [];
-    const matches = byId.length ? byId : candidates.filter(node => visible(node) && expectedTexts.includes(textOf(node)));
+    const strippedCandidates = expectedTexts.map(stripUiTail).filter(Boolean);
+    const matches = byId.length ? byId : (() => {
+      const exact = candidates.filter(node => visible(node) && expectedTexts.includes(textOf(node)));
+      if (exact.length || !strippedCandidates.length) return exact;
+      return candidates.filter(node => visible(node) && strippedCandidates.includes(stripUiTail(textOf(node))));
+    })();
     // Совпавшие вложенные узлы относятся к одному сообщению; одинаковые соседние сообщения — нет.
     const leaves = matches.filter(node => !matches.some(other => other !== node && node.contains(other)));
     if (leaves.length !== 1) return {
@@ -330,6 +348,14 @@ async (input) => {
   const groups = [];
   for (const message of messages) {
     let state = await revealMissingMessage(message, locate(message), deadline);
+    if (state.hasMediaSlot && !state.urls?.length && !state.pending?.length && !state.videoTarget && Date.now() < deadline) {
+      const mediaSlot = state.container?.querySelector?.('.media');
+      if (mediaSlot) {
+        mediaSlot.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+        await new Promise(resolve => setTimeout(resolve, 120));
+        state = locate(message);
+      }
+    }
     const messageDeadline = Math.min(deadline, Date.now() + 4000);
     let attempt = 0;
     while (state.pending?.length && Date.now() < messageDeadline) {
@@ -337,7 +363,7 @@ async (input) => {
       for (const pendingNode of state.pending) {
         pendingNode.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
       }
-      if (attempt > 0 && attempt % 5 === 0) {
+      if (attempt > 0 && attempt % 2 === 0) {
         const scroller = document.querySelector('.history .scrollListScrollable');
         if (scroller) {
           scroller.scrollTop = Math.max(0, scroller.scrollTop - 24);
