@@ -27,23 +27,57 @@ class PhotoTests(unittest.TestCase):
         from playwright.sync_api import sync_playwright
         cls._playwright_cm = sync_playwright()
         cls._playwright = cls._playwright_cm.__enter__()
-        cls._browser = cls._playwright.chromium.launch(headless=True)
+        cls._browser = cls._playwright.chromium.launch(
+            headless=True,
+            args=[
+                "--disable-dev-shm-usage",
+                "--no-sandbox",
+                "--disable-gpu",
+                "--disable-software-rasterizer",
+                "--disable-extensions",
+                "--disable-background-networking",
+                "--no-first-run",
+                "--mute-audio",
+            ],
+        )
+        cls._context = cls._browser.new_context(viewport={'width': 1100, 'height': 600})
+        cls._shared_page = cls._context.new_page()
 
     @classmethod
     def tearDownClass(cls):
         try:
-            cls._browser.close()
+            cls._shared_page.close()
         finally:
-            cls._playwright_cm.__exit__(None, None, None)
+            try:
+                cls._context.close()
+            finally:
+                try:
+                    cls._browser.close()
+                finally:
+                    cls._playwright_cm.__exit__(None, None, None)
 
     @contextmanager
     def _page(self, **context_kwargs):
-        context = self._browser.new_context(**context_kwargs)
-        page = context.new_page()
+        page = self._shared_page
+        viewport = context_kwargs.get('viewport') or {'width': 1280, 'height': 720}
+        page.set_viewport_size(viewport)
+        added_listeners = []
+        orig_on = page.on
+        def tracked_on(event, listener):
+            added_listeners.append((event, listener))
+            return orig_on(event, listener)
+        page.on = tracked_on
         try:
             yield page
         finally:
-            context.close()
+            page.on = orig_on
+            for event, listener in added_listeners:
+                try:
+                    page.remove_listener(event, listener)
+                except Exception:
+                    pass
+            page.unroute_all(behavior='wait')
+            page.goto('about:blank')
 
     def test_lazy_max_album_loads_after_scroll_and_incomplete_album_is_not_saved(self):
         html = Path(__file__).with_name('fixtures').joinpath('max-lazy-photos.html').read_text(encoding='utf-8')
@@ -276,6 +310,77 @@ class PhotoTests(unittest.TestCase):
                 self.assertEqual(len(messages[1]['photos']), 1)
                 self.assertEqual(messages[1]['photos'][0]['mimeType'], 'image/jpeg')
                 self.assertGreater(len((Path(root) / 'staging' / messages[1]['photos'][0]['key']).read_bytes()), 100)
+
+    def test_duplicate_text_and_media_only_disambiguated_by_time_neighbors_and_small_tile_loaded(self):
+        png = fixture_png()
+        b64 = __import__('base64').b64encode(png).decode('ascii')
+        with tempfile.TemporaryDirectory(prefix='smart-leads-media-edge-') as root, patch.dict(os.environ, {'PARSER_CAPTURE_PHOTOS': '1', 'LEAD_MEDIA_DIR': root}):
+            with self._page(viewport={'width': 1100, 'height': 600}) as page:
+                collector = MessagePhotos(page)
+                html = f'''<style>
+                  .history .messageWrapper {{margin-left:300px;width:400px}}
+                  .media .tile {{display:inline-block;width:90px;height:90px;position:relative}}
+                  .media .tile img, .media .tile .image-placeholder {{display:block;width:90px;height:90px}}
+                  .videoPlayer {{display:block;width:220px;height:130px;background:#112233}}
+                </style>
+                <div class="history">
+                  <div data-index="10"><div class="messageWrapper"><div class="bubbleContent">
+                    <div class="media"><div class="tile"><div class="image-placeholder"></div><img src="/a1.png"></div></div>
+                    <div class="text">Шабашка Казань</div><div class="meta">11:05</div>
+                  </div></div></div>
+                  <div data-index="11"><div class="messageWrapper"><div class="bubbleContent">
+                    <div class="media"><div class="tile"><img src="/a2.png"></div></div>
+                    <div class="text">Шабашка Казань</div><div class="meta">12:08</div>
+                  </div></div></div>
+                  <div data-index="12"><div class="messageWrapper"><div class="bubbleContent">
+                    <div class="media"><div class="videoPlayer"><div class="image-placeholder"></div></div></div>
+                    <div class="meta">12:09</div>
+                  </div></div></div>
+                  <div data-index="13"><div class="messageWrapper"><div class="bubbleContent">
+                    <div class="media"><img src="data:image/png;base64,{b64}" style="width:160px;height:100px"></div>
+                    <div class="meta">12:10</div>
+                  </div></div></div>
+                </div>'''
+                def respond(route):
+                    if route.request.url.endswith('.png'):
+                        route.fulfill(status=200, content_type='image/png', body=png)
+                    else:
+                        route.fulfill(status=200, content_type='text/html; charset=utf-8', body=html)
+                page.route('**/*', respond)
+                page.goto('https://max.ru/edge-fixture', wait_until='networkidle')
+                messages = [
+                    {'text': 'Шабашка Казань', 'domIndex': '99', 'engagement': {'body': 'Шабашка Казань', 'time': '11:05'}},
+                    {'text': 'Шабашка Казань', 'domIndex': '98', 'prevText': 'Шабашка Казань', 'engagement': {'body': 'Шабашка Казань', 'time': '12:08'}},
+                    {'text': 'Медиапубликация', 'domIndex': '97', 'prevText': 'Шабашка Казань', 'nextText': 'Медиапубликация', 'engagement': {'body': 'Медиапубликация', 'time': '12:09'}},
+                    {'text': 'Медиапубликация', 'domIndex': '96', 'prevText': 'Медиапубликация', 'engagement': {'body': 'Медиапубликация', 'time': '12:10'}},
+                ]
+                collector.enrich(messages)
+                self.assertEqual(messages[0]['photoReport']['errors'], 0)
+                for index in range(4):
+                    self.assertNotIn('photoError', messages[index])
+                    self.assertEqual(len(messages[index]['photos']), 1, f'message {index} missed media')
+
+    def test_cached_https_image_uses_browser_fetch_fallback(self):
+        png = fixture_png()
+        with tempfile.TemporaryDirectory(prefix='smart-leads-cache-') as root, patch.dict(os.environ, {'PARSER_CAPTURE_PHOTOS': '1', 'LEAD_MEDIA_DIR': root}):
+            with self._page() as page:
+                collector = MessagePhotos(page)
+                html = '''<div class="history"><div data-index="1"><div class="messageWrapper"><div class="bubbleContent">
+                  <div class="media"><img src="https://max.ru/cached.png" width="160" height="100"></div>
+                  <div class="text">Фото из кеша браузера</div>
+                </div></div></div></div>'''
+                page.route('**/*', lambda route: route.fulfill(
+                    status=200,
+                    content_type='image/png' if route.request.url.endswith('.png') else 'text/html; charset=utf-8',
+                    body=png if route.request.url.endswith('.png') else html,
+                ))
+                page.goto('https://max.ru/cache-fixture', wait_until='networkidle')
+                # Имитируем картинку, уже попавшую в кеш до старта слушателя ответов.
+                collector.responses.clear()
+                messages = [{'text': 'Фото из кеша браузера', 'domIndex': '1', 'engagement': {'body': 'Фото из кеша браузера'}}]
+                collector.enrich(messages)
+                self.assertEqual(len(messages[0]['photos']), 1)
+                self.assertEqual((Path(root) / 'staging' / messages[0]['photos'][0]['key']).read_bytes(), png)
 
 
 if __name__ == "__main__":

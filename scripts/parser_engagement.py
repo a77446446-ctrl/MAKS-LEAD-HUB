@@ -28,9 +28,22 @@ def _matches_dom_row(row, message, engagement):
     return actual_body.get('text') == expected or actual_body.get('full') == expected
 
 
+def _find_reaction_icon(reaction_button):
+    for selector in ('.animoji', 'canvas', 'img', 'svg'):
+        candidate = reaction_button.locator(selector).first
+        try:
+            if candidate.count() > 0:
+                box = candidate.bounding_box()
+                if box and box.get('width', 0) >= 8 and box.get('height', 0) >= 8:
+                    return candidate
+        except Exception:
+            continue
+    return None
+
+
 def enrich_engagement(page, messages):
     try:
-        work_deadline = deadline(15)
+        work_deadline = deadline(20)
         screenshots = 0
         budget_ms = int((work_deadline - time.monotonic()) * 1000)
         if budget_ms <= 0:
@@ -43,31 +56,48 @@ def enrich_engagement(page, messages):
             if engagement:
                 # Анимированные реакции MAX иногда не читаются через canvas.
                 # Снимок самой иконки берём только из однозначного сообщения с подтверждённым текстом.
-                dom_index = message.get('domIndex')
-                if isinstance(dom_index, str) and re.fullmatch(r'-?\d+', dom_index):
-                    try:
-                        row = page.locator(f'.history [data-index="{dom_index}"] .messageWrapper')
-                        unique = row.count() == 1 and _matches_dom_row(row, message, engagement)
-                    except Exception:
-                        unique = False
-                    if unique:
-                        for reaction_idx, reaction in enumerate(engagement.get('reactions', [])):
-                            if reaction.get('emoji') or reaction.get('image'):
-                                continue
-                            if screenshots >= 128 or time.monotonic() >= work_deadline:
-                                break
-                            try:
-                                if not _matches_dom_row(row, message, engagement):
+                if any(not r.get('emoji') and not r.get('image') for r in engagement.get('reactions', [])):
+                    dom_index = message.get('domIndex')
+                    if isinstance(dom_index, str) and re.fullmatch(r'-?\d+', dom_index):
+                        try:
+                            row = page.locator(f'.history [data-index="{dom_index}"] .messageWrapper')
+                            if row.count() == 0:
+                                page.evaluate("""(targetIdx) => {
+                                  const scroller = document.querySelector('.history .scrollListScrollable');
+                                  if (!scroller) return;
+                                  const indices = Array.from(document.querySelectorAll('.history [data-index]'))
+                                    .map(el => Number(el.getAttribute('data-index'))).filter(Number.isFinite);
+                                  if (!indices.length) return;
+                                  const delta = Math.max(200, Math.floor((scroller.clientHeight || 500) * 0.7));
+                                  if (targetIdx < Math.min(...indices)) scroller.scrollTop = Math.max(0, scroller.scrollTop - delta);
+                                  else if (targetIdx > Math.max(...indices)) scroller.scrollTop = Math.min(scroller.scrollHeight, scroller.scrollTop + delta);
+                                }""", int(dom_index))
+                            unique = row.count() == 1 and _matches_dom_row(row, message, engagement)
+                        except Exception:
+                            unique = False
+                        if unique:
+                            for reaction_idx, reaction in enumerate(engagement.get('reactions', [])):
+                                if reaction.get('emoji') or reaction.get('image'):
+                                    continue
+                                if screenshots >= 128 or time.monotonic() >= work_deadline:
                                     break
-                                icon = row.locator('button.reaction').nth(reaction_idx).locator('.animoji')
-                                timeout_ms = max(1, min(1500, int((work_deadline - time.monotonic()) * 1000)))
-                                png = icon.screenshot(timeout=timeout_ms, animations='disabled')
-                                image = 'data:image/png;base64,' + base64.b64encode(png).decode('ascii')
-                                if png.startswith(b'\x89PNG\r\n\x1a\n') and len(image) <= 12000:
-                                    reaction['image'] = image
-                                screenshots += 1
-                            except Exception:
-                                continue
+                                try:
+                                    if not _matches_dom_row(row, message, engagement):
+                                        break
+                                    btn = row.locator('button.reaction').nth(reaction_idx)
+                                    if btn.count() == 0:
+                                        continue
+                                    icon = _find_reaction_icon(btn)
+                                    if icon is None:
+                                        continue
+                                    timeout_ms = max(1, min(800, int((work_deadline - time.monotonic()) * 1000)))
+                                    png = icon.screenshot(timeout=timeout_ms, animations='disabled')
+                                    image = 'data:image/png;base64,' + base64.b64encode(png).decode('ascii')
+                                    if png.startswith(b'\x89PNG\r\n\x1a\n') and len(image) <= 12000:
+                                        reaction['image'] = image
+                                    screenshots += 1
+                                except Exception:
+                                    continue
                 for reaction in engagement.get('reactions', []):
                     image = reaction.get('image')
                     if not image:

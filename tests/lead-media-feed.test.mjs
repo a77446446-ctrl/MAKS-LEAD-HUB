@@ -296,3 +296,20 @@ test('ParserWorkerProgress восстанавливает сообщения п�
   assert.equal(recovered.messages.length, 1);
   assert.match(recovered.error, /обработка фотографий/);
 });
+
+test('presentLeadEngagement сохраняет реакции и счётчики даже при пустом body в БД', () => {
+  const { presentLeadEngagement } = loadTs('src/lib/lead-engagement.ts', {
+    './lead-display.ts': loadTs('src/lib/lead-display.ts', {}),
+  });
+  const result = presentLeadEngagement('Нужен водитель на газель\nТелефон +79991234567', {
+    body: '',
+    show: true,
+    views: '1,5K',
+    time: '12:08',
+    reactions: [{ emoji: '❤️', count: '5' }, { emoji: '⭐', count: '2' }],
+  });
+  assert.equal(result.engagement?.show, true);
+  assert.equal(result.engagement?.views, '1,5K');
+  assert.equal(result.engagement?.time, '12:08');
+  assert.deepEqual(result.engagement?.reactions, [{ emoji: '❤️', count: '5' }, { emoji: '⭐', count: '2' }]);
+});

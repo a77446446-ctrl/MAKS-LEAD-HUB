@@ -36,6 +36,7 @@
       .map(a => a.href)
       .filter(url => /^https?:\/\//i.test(url) && !/(?:t\.me\/(?:\+|joinchat|c\/|share)|t\.me\/[a-zA-Z0-9_]+\/\d+)/i.test(url)))];
     const content = (text || 'Медиапубликация') + (links.length ? '\n\nКонтакты (ссылки): ' + links.join(' , ') : '');
+    const ancestorIdNode = node.closest('[data-mid], [data-id], [data-message-id]');
     const idNode = node.matches('[data-mid], [data-id], [data-message-id]')
       ? node
       : node.querySelector('[data-mid], [data-id], [data-message-id]');
@@ -45,6 +46,9 @@
       || idNode?.getAttribute('data-mid')
       || idNode?.getAttribute('data-id')
       || idNode?.getAttribute('data-message-id')
+      || ancestorIdNode?.getAttribute('data-mid')
+      || ancestorIdNode?.getAttribute('data-id')
+      || ancestorIdNode?.getAttribute('data-message-id')
       || undefined;
     rows.push({
       text: content,
@@ -52,6 +56,11 @@
       domIndex: node.closest('[data-index]')?.getAttribute('data-index'),
       engagement: { body: content, reactions: [], time, publishedAt },
     });
+  }
+  const cleanAnchor = (value) => norm(String(value || '').split('\n\nКонтакты (ссылки): ')[0]).slice(0, 140);
+  for (let i = 0; i < rows.length; i++) {
+    if (i > 0) rows[i].prevText = cleanAnchor(rows[i - 1].text);
+    if (i + 1 < rows.length) rows[i].nextText = cleanAnchor(rows[i + 1].text);
   }
   // При виртуализации начало списка бывает без разделителя даты.
   if (firstDivider) {

@@ -30,7 +30,9 @@ import {
   Eye,
   EyeOff,
   Server,
-  Unlock
+  Unlock,
+  Sparkles,
+  Coins
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { AI_ENABLED_KEY, AI_PROVIDER_KEY, AI_PROVIDERS, isAiProvider } from '@/lib/ai-analysis-settings';
@@ -892,7 +894,7 @@ export default function SettingsPage() {
           >
             <div className="flex items-center gap-1.5">
               {saving ? <Loader2 className="animate-spin" size={12} /> : <Save size={12} />}
-              <span>СОХРАНИТЬ</span>
+              <span>{saving ? 'СОХРАНЯЮ…' : !hasUnsavedChanges && status === 'success' ? 'СОХРАНЕНО' : 'СОХРАНИТЬ'}</span>
             </div>
           </button>
         </div>
@@ -1082,7 +1084,7 @@ export default function SettingsPage() {
              </div>
           </div>
 
-          <div className="flex-1 space-y-2 overflow-y-auto pr-2 custom-scrollbar min-h-[120px] max-h-[200px]">
+          <div className="flex-1 space-y-2 overflow-y-auto pr-2 custom-scrollbar min-h-[120px] max-h-[320px]">
             {sessions.map((session) => (
               <div key={session.id} className="flex items-center justify-between bg-zinc-950 border border-zinc-700 p-3 rounded-lg group">
                 <div className="flex items-center gap-3">
@@ -1112,159 +1114,6 @@ export default function SettingsPage() {
                 </div>
               </div>
             ))}
-          </div>
-
-          <div className="mt-6 space-y-5 pt-5 border-t border-zinc-700">
-            <div className="space-y-3">
-                <div className="flex items-center justify-between mb-3">
-                  <label htmlFor="ai-analysis" className="text-xs font-semibold text-white">Использовать ИИ для анализа</label>
-                  <button
-                    id="ai-analysis"
-                    type="button"
-                    role="switch"
-                    aria-checked={aiEnabled}
-                    onClick={() => {
-                      setSettings({ ...settings, [AI_ENABLED_KEY]: aiEnabled ? 'false' : 'true', [AI_PROVIDER_KEY]: aiProvider });
-                      setHasUnsavedChanges(true);
-                      setAiSelectionDirty(true);
-                    }}
-                    className={cn(
-                      "w-10 h-5 rounded-full flex items-center transition-colors px-1 shrink-0",
-                      aiEnabled ? "bg-accent" : "bg-zinc-700"
-                    )}
-                  >
-                    <div className={cn(
-                      "w-3.5 h-3.5 rounded-full bg-black transition-transform",
-                      aiEnabled ? "translate-x-5" : "translate-x-0"
-                    )} />
-                  </button>
-                </div>
-                <fieldset disabled={!aiEnabled} className="grid grid-cols-2 gap-1 rounded-lg border border-zinc-700 bg-zinc-950 p-1 disabled:opacity-50">
-                  <legend className="sr-only">Провайдер ИИ</legend>
-                  {AI_PROVIDERS.map(({ id, label }) => (
-                    <label key={id} className="relative">
-                      <input
-                        type="radio"
-                        name="ai-provider"
-                        value={id}
-                        checked={aiProvider === id}
-                        className="peer sr-only"
-                        onChange={() => {
-                          setSettings({ ...settings, [AI_PROVIDER_KEY]: id });
-                          setHasUnsavedChanges(true);
-                          setAiSelectionDirty(true);
-                        }}
-                      />
-                      <span className={cn(
-                        'block cursor-pointer rounded-md px-2 py-2 text-center text-xs font-semibold peer-focus-visible:ring-2 peer-focus-visible:ring-white peer-disabled:cursor-default',
-                        aiProvider === id ? 'bg-accent text-black' : 'text-zinc-400',
-                      )}>
-                        {label}
-                      </span>
-                    </label>
-                  ))}
-                </fieldset>
-                <p className="text-xs text-zinc-400">
-                  {aiEnabled ? 'ИИ определяет рубрику и город. «Целевые» также учитывают оценку и спам.' : 'В обоих режимах действуют локальные правила.'}
-                </p>
-                {aiSelectionDirty && <p className="text-xs text-amber-300" role="status">Сохраните общие настройки, чтобы применить выбор ИИ.</p>}
-            </div>
-
-            {aiEnabled && aiProvider === 'deepseek' && (
-              <DeepSeekSettings
-                saved={settings['maks_ai_api_key'] === SECRET_MASK}
-                onKeySaved={() => setSettings(current => ({ ...current, maks_ai_api_key: SECRET_MASK }))}
-              />
-            )}
-
-            {aiEnabled && aiProvider === 'position-api' && (
-              <PositionApiSettings parserRunning={syncing} lastParserRun={lastParserRun} providerSaved={!aiSelectionDirty} />
-            )}
-
-            <div className="pt-4 border-t border-zinc-700">
-              <div className="flex items-center justify-between mb-3">
-                <label className="text-[8px] font-bold text-white uppercase tracking-[0.3em] ml-1">Монетизация (Платежи и баланс)</label>
-                <button 
-                  onClick={() => {
-                    setSettings({ ...settings, maks_monetization_enabled: settings['maks_monetization_enabled'] === 'false' ? 'true' : 'false' });
-                    setHasUnsavedChanges(true);
-                  }}
-                  className={cn(
-                    "w-10 h-5 rounded-full flex items-center transition-colors px-1 shrink-0",
-                    settings['maks_monetization_enabled'] !== 'false' ? "bg-accent" : "bg-zinc-700"
-                  )}
-                >
-                  <div className={cn(
-                    "w-3.5 h-3.5 rounded-full bg-black transition-transform",
-                    settings['maks_monetization_enabled'] !== 'false' ? "translate-x-5" : "translate-x-0"
-                  )} />
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between mb-3">
-                <label className="text-[8px] font-bold text-white uppercase tracking-[0.3em] ml-1">Бонус за регистрацию</label>
-                <button 
-                  onClick={() => {
-                    setSettings({ ...settings, maks_welcome_bonus_enabled: settings['maks_welcome_bonus_enabled'] === 'false' ? 'true' : 'false' });
-                    setHasUnsavedChanges(true);
-                  }}
-                  className={cn(
-                    "w-10 h-5 rounded-full flex items-center transition-colors px-1 shrink-0",
-                    settings['maks_welcome_bonus_enabled'] !== 'false' ? "bg-accent" : "bg-zinc-700"
-                  )}
-                >
-                  <div className={cn(
-                    "w-3.5 h-3.5 rounded-full bg-black transition-transform",
-                    settings['maks_welcome_bonus_enabled'] !== 'false' ? "translate-x-5" : "translate-x-0"
-                  )} />
-                </button>
-              </div>
-              
-              {settings['maks_welcome_bonus_enabled'] !== 'false' && (
-                <div className="space-y-2">
-                  <label className="text-[8px] font-bold text-zinc-400 uppercase tracking-[0.3em] block ml-1">Сумма бонуса (Рублей)</label>
-                  <div className="relative">
-                    <span className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-500 text-[10px] font-bold">₽</span>
-                    <input 
-                      type="number" 
-                      min="0"
-                      step="50"
-                      value={settings['maks_welcome_bonus_amount'] ?? '300'}
-                      onChange={(e) => {
-                        setSettings({ ...settings, maks_welcome_bonus_amount: e.target.value });
-                        setHasUnsavedChanges(true);
-                      }}
-                      className={cn(inputClasses, "pl-8")}
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="pt-4 border-t border-zinc-700 flex flex-col flex-1 min-h-0">
-              <label className="text-[8px] font-bold text-zinc-400 uppercase tracking-[0.3em] block ml-1 mb-1.5 shrink-0">Антиспам / Стоп-слова</label>
-              <div className="relative flex-1 min-h-0">
-                <ShieldCheck className="absolute left-4 top-3 text-zinc-500" size={12} />
-                <textarea 
-                  value={settings['maks_spam_keywords'] || ''}
-                  disabled={!targetedChatsEnabled}
-                  aria-describedby="spam-filter-help"
-                  onChange={(e) => {
-                    setSettings({ ...settings, maks_spam_keywords: e.target.value });
-                    setHasUnsavedChanges(true);
-                  }}
-                  placeholder="стоимость размещения, купить рекламу в нашем канале"
-                  className={cn(inputClasses, "min-h-[60px] h-full py-2.5 resize-y rounded-lg disabled:opacity-50 disabled:cursor-not-allowed")}
-                />
-              </div>
-              <p className="text-[9px] text-zinc-500 ml-1 leading-relaxed font-bold mt-2 shrink-0">
-                <span id="spam-filter-help">{targetedChatsEnabled
-                  ? 'Введите точные фразы через запятую. В режиме «Целевые» совпадение отправит сообщение в «Лиды → Спам» с причиной даже при выключенном ИИ. В режиме «Всё» стоп-фразы не ограничивают сохранение.'
-                  : (targetChats === undefined && settings['maks_active_target_chats'] === undefined
-                    ? 'Загружаем режимы чатов.'
-                    : 'Не применяется: нет чатов в режиме «ЦЕЛЕВЫЕ». Стоп-слова сохранены.')}</span>
-              </p>
-            </div>
           </div>
         </div>
 
@@ -1453,13 +1302,54 @@ export default function SettingsPage() {
 
           <div className="mb-4 space-y-1.5 ml-1 shrink-0">
             <div className="flex items-center gap-2">
-              <div className="w-1.5 h-1.5 rounded-full bg-green-500 border border-zinc-700 shrink-0"></div>
-              <span className="text-[8px] text-zinc-500 font-bold uppercase tracking-widest">— Парсятся абсолютно все сообщения</span>
+              <div className="w-2 h-2 rounded-full bg-green-500 border border-zinc-700 shrink-0"></div>
+              <span className="text-[9px] text-zinc-400 font-bold uppercase tracking-wider">— Зелёный («Всё»): парсятся абсолютно все сообщения</span>
             </div>
             <div className="flex items-center gap-2">
-              <div className="w-1.5 h-1.5 rounded-full bg-yellow-500 border border-zinc-700 shrink-0"></div>
-              <span className="text-[8px] text-zinc-500 font-bold uppercase tracking-widest">— Парсятся только подходящие под категории</span>
+              <div className="w-2 h-2 rounded-full bg-yellow-500 border border-zinc-700 shrink-0"></div>
+              <span className="text-[9px] text-zinc-400 font-bold uppercase tracking-wider">— Жёлтый («Целевые»): парсятся только подходящие под категории</span>
             </div>
+          </div>
+
+          <div className="pt-4 border-t border-zinc-700 mb-4 space-y-2.5 shrink-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="spam-keywords" className="text-[10px] font-bold text-zinc-300 uppercase tracking-[0.15em] flex items-center gap-2">
+                <ShieldCheck size={14} className="text-zinc-400" />
+                Антиспам / Стоп-слова
+              </label>
+              <div className="flex flex-wrap items-center gap-1.5 text-[9px] font-bold uppercase tracking-wider">
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-yellow-800 bg-yellow-900/30 px-2 py-0.5 text-yellow-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-yellow-400" />
+                  Жёлтый: отсекает в спам
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-green-900 bg-green-950/60 px-2 py-0.5 text-green-400/90">
+                  <span className="h-1.5 w-1.5 rounded-full bg-green-500" />
+                  Зелёный: не ограничивает
+                </span>
+              </div>
+            </div>
+            <div className="relative">
+              <ShieldCheck className="absolute left-4 top-3 text-zinc-500" size={12} />
+              <textarea
+                id="spam-keywords"
+                value={settings['maks_spam_keywords'] || ''}
+                disabled={!targetedChatsEnabled}
+                aria-describedby="spam-filter-help"
+                onChange={(e) => {
+                  setSettings({ ...settings, maks_spam_keywords: e.target.value });
+                  setHasUnsavedChanges(true);
+                }}
+                placeholder="стоимость размещения, купить рекламу в нашем канале"
+                className={cn(inputClasses, "min-h-[76px] py-2.5 resize-y rounded-lg disabled:opacity-50 disabled:cursor-not-allowed")}
+              />
+            </div>
+            <p className="text-[10px] text-zinc-400 leading-relaxed">
+              <span id="spam-filter-help">{targetedChatsEnabled
+                ? 'Введите фразы через запятую. Действует только для жёлтых чатов («Целевые») — совпадение отправляет объявление в «Лиды → Спам» даже при выключенном ИИ. На зелёные чаты («Всё») стоп-слова не влияют.'
+                : (targetChats === undefined && settings['maks_active_target_chats'] === undefined
+                  ? 'Загружаем режимы чатов…'
+                  : 'Сейчас нет ни одного жёлтого чата в режиме «Целевые» — список сохранён и начнёт действовать, как только включите жёлтый режим хотя бы у одного чата.')}</span>
+            </p>
           </div>
 
           <div className="pt-4 border-t border-zinc-700 shrink-0">
@@ -1481,6 +1371,172 @@ export default function SettingsPage() {
             )}
           </div>
         </div>
+      </div>
+
+      {/* ДОПОЛНИТЕЛЬНЫЕ ПОДКЛЮЧЕНИЯ И ПРАВИЛА СЕРВИСА */}
+      <div className="mt-4 grid grid-cols-1 gap-4 rounded-xl xl:grid-cols-2">
+        {/* AI ANALYSIS CARD */}
+        <section aria-labelledby="ai-card-title" className="flex flex-col rounded-xl border border-zinc-700 bg-zinc-900 p-4 sm:p-6">
+          <div className="flex items-center gap-3 mb-5">
+            <div className="w-8 h-8 border border-zinc-700 bg-zinc-950 rounded-none flex items-center justify-center text-white"><Sparkles size={14} /></div>
+            <div>
+              <h3 id="ai-card-title" className="font-bold text-[10px] uppercase tracking-[0.2em] text-zinc-400">ИИ-анализ</h3>
+              <p className="text-[11px] text-zinc-500">Выбор нейросети, ключей доступа и модели для разбора объявлений</p>
+            </div>
+          </div>
+
+          <div className="space-y-4">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <label htmlFor="ai-analysis" className="text-xs font-semibold text-white">Использовать ИИ для анализа</label>
+                <button
+                  id="ai-analysis"
+                  type="button"
+                  role="switch"
+                  aria-checked={aiEnabled}
+                  onClick={() => {
+                    setSettings({ ...settings, [AI_ENABLED_KEY]: aiEnabled ? 'false' : 'true', [AI_PROVIDER_KEY]: aiProvider });
+                    setHasUnsavedChanges(true);
+                    setAiSelectionDirty(true);
+                  }}
+                  className={cn(
+                    "w-10 h-5 rounded-full flex items-center transition-colors px-1 shrink-0",
+                    aiEnabled ? "bg-accent" : "bg-zinc-700"
+                  )}
+                >
+                  <div className={cn(
+                    "w-3.5 h-3.5 rounded-full bg-black transition-transform",
+                    aiEnabled ? "translate-x-5" : "translate-x-0"
+                  )} />
+                </button>
+              </div>
+              <fieldset disabled={!aiEnabled} className="grid grid-cols-2 gap-1 rounded-lg border border-zinc-700 bg-zinc-950 p-1 disabled:opacity-50">
+                <legend className="sr-only">Провайдер ИИ</legend>
+                {AI_PROVIDERS.map(({ id, label }) => (
+                  <label key={id} className="relative">
+                    <input
+                      type="radio"
+                      name="ai-provider"
+                      value={id}
+                      checked={aiProvider === id}
+                      className="peer sr-only"
+                      onChange={() => {
+                        setSettings({ ...settings, [AI_PROVIDER_KEY]: id });
+                        setHasUnsavedChanges(true);
+                        setAiSelectionDirty(true);
+                      }}
+                    />
+                    <span className={cn(
+                      'block cursor-pointer rounded-md px-2 py-2 text-center text-xs font-semibold peer-focus-visible:ring-2 peer-focus-visible:ring-white peer-disabled:cursor-default',
+                      aiProvider === id ? 'bg-accent text-black' : 'text-zinc-400',
+                    )}>
+                      {label}
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+              <p className="text-xs text-zinc-400">
+                {aiEnabled ? 'ИИ определяет рубрику и город. «Целевые» также учитывают оценку и спам.' : 'В обоих режимах действуют локальные правила.'}
+              </p>
+              {aiSelectionDirty && <p className="text-xs text-amber-300" role="status">Нажмите «Сохранить» в шапке страницы, чтобы применить выбор ИИ.</p>}
+            </div>
+
+            {aiEnabled && aiProvider === 'deepseek' && (
+              <DeepSeekSettings
+                saved={settings['maks_ai_api_key'] === SECRET_MASK}
+                onKeySaved={() => setSettings(current => ({ ...current, maks_ai_api_key: SECRET_MASK }))}
+              />
+            )}
+
+            {aiEnabled && aiProvider === 'position-api' && (
+              <PositionApiSettings parserRunning={syncing} lastParserRun={lastParserRun} providerSaved={!aiSelectionDirty} />
+            )}
+          </div>
+        </section>
+
+        {/* MONETIZATION & BONUS CARD */}
+        <section aria-labelledby="monetization-card-title" className="flex flex-col rounded-xl border border-zinc-700 bg-zinc-900 p-4 sm:p-6">
+          <div className="flex items-center gap-3 mb-5">
+            <div className="w-8 h-8 border border-zinc-700 bg-zinc-950 rounded-none flex items-center justify-center text-white"><Coins size={14} /></div>
+            <div>
+              <h3 id="monetization-card-title" className="font-bold text-[10px] uppercase tracking-[0.2em] text-zinc-400">Монетизация и бонусы</h3>
+              <p className="text-[11px] text-zinc-500">Платный доступ к контактам и приветственный баланс</p>
+            </div>
+          </div>
+
+          <div className="space-y-5">
+            <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-4">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-semibold text-white">Монетизация (платежи и баланс)</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettings({ ...settings, maks_monetization_enabled: settings['maks_monetization_enabled'] === 'false' ? 'true' : 'false' });
+                    setHasUnsavedChanges(true);
+                  }}
+                  className={cn(
+                    "w-10 h-5 rounded-full flex items-center transition-colors px-1 shrink-0",
+                    settings['maks_monetization_enabled'] !== 'false' ? "bg-accent" : "bg-zinc-700"
+                  )}
+                >
+                  <div className={cn(
+                    "w-3.5 h-3.5 rounded-full bg-black transition-transform",
+                    settings['maks_monetization_enabled'] !== 'false' ? "translate-x-5" : "translate-x-0"
+                  )} />
+                </button>
+              </div>
+              <p className="mt-2 text-xs text-zinc-400">
+                Когда включено, пользователи пополняют баланс и открывают контакты по цене категории. При выключении контакты открываются бесплатно.
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-4 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-semibold text-white">Бонус за регистрацию</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettings({ ...settings, maks_welcome_bonus_enabled: settings['maks_welcome_bonus_enabled'] === 'false' ? 'true' : 'false' });
+                    setHasUnsavedChanges(true);
+                  }}
+                  className={cn(
+                    "w-10 h-5 rounded-full flex items-center transition-colors px-1 shrink-0",
+                    settings['maks_welcome_bonus_enabled'] !== 'false' ? "bg-accent" : "bg-zinc-700"
+                  )}
+                >
+                  <div className={cn(
+                    "w-3.5 h-3.5 rounded-full bg-black transition-transform",
+                    settings['maks_welcome_bonus_enabled'] !== 'false' ? "translate-x-5" : "translate-x-0"
+                  )} />
+                </button>
+              </div>
+              <p className="text-xs text-zinc-400">
+                Начисляет новому пользователю стартовую сумму на баланс сразу после регистрации.
+              </p>
+
+              {settings['maks_welcome_bonus_enabled'] !== 'false' && (
+                <div className="space-y-2 pt-2 border-t border-zinc-800">
+                  <label htmlFor="welcome-bonus-amount" className="text-[10px] font-bold text-zinc-300 uppercase tracking-[0.15em] block">Сумма бонуса (рублей)</label>
+                  <div className="relative">
+                    <span className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-500 text-[10px] font-bold">₽</span>
+                    <input
+                      id="welcome-bonus-amount"
+                      type="number"
+                      min="0"
+                      step="50"
+                      value={settings['maks_welcome_bonus_amount'] ?? '300'}
+                      onChange={(e) => {
+                        setSettings({ ...settings, maks_welcome_bonus_amount: e.target.value });
+                        setHasUnsavedChanges(true);
+                      }}
+                      className={cn(inputClasses, "pl-8")}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
       </div>
 
       <style jsx global>{`
@@ -1580,6 +1636,8 @@ export default function SettingsPage() {
                     <div className="text-yellow-500 font-bold py-1">«Желтый статус» — только целевые (подходящие под категории).</div>
                   </div>
                 </li>
+                <li><strong className="text-white">Антиспам / Стоп-слова:</strong> отсеивает нежелательные объявления в спам только для чатов в <span className="text-yellow-400">жёлтом режиме</span>.</li>
+                <li><strong className="text-white">Дополнительные блоки:</strong> подключение ИИ-анализа и правила монетизации с бонусами вынесены отдельными карточками ниже.</li>
               </ul>
             </div>
             <button onClick={() => setShowHelp(false)} className="mt-8 w-full py-3 bg-zinc-950 hover:bg-zinc-700 text-white font-bold uppercase tracking-widest text-xs transition-colors border border-zinc-700">

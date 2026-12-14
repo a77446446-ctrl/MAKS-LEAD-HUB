@@ -80,6 +80,27 @@ class HistoryTests(unittest.TestCase):
             enrich_engagement(page, shifted_rows)
             self.assertEqual(shifted_rows[0]['engagement']['views'], '57,8K')
             self.assertEqual(shifted_rows[0]['engagement']['reactions'], [])
+
+            page.set_content('''<div class="history">
+              <div data-index="20"><div class="messageWrapper"><div class="bubbleContent">
+                <span class="text">Повторный пост</span>
+                <button class="reaction"><span>❤️</span><span class="counter">7</span></button>
+                <button class="reaction" aria-label="🔥"><span class="counter">12</span></button>
+                <span class="meta">10:15</span>
+              </div></div></div>
+              <div data-index="21"><div class="messageWrapper"><div class="bubbleContent">
+                <span class="text">Повторный пост</span>
+                <button class="reaction"><span>⭐</span><span class="counter">4</span></button>
+                <span class="meta">12:08</span>
+              </div></div></div>
+            </div>''')
+            emoji_rows = [
+                {'text': 'Повторный пост', 'domIndex': '90', 'engagement': {'body': 'Повторный пост', 'time': '10:15'}},
+                {'text': 'Повторный пост', 'domIndex': '91', 'engagement': {'body': 'Повторный пост', 'time': '12:08'}},
+            ]
+            enrich_engagement(page, emoji_rows)
+            self.assertEqual(emoji_rows[0]['engagement']['reactions'], [{'count': '7', 'emoji': '❤️'}, {'count': '12', 'emoji': '🔥'}])
+            self.assertEqual(emoji_rows[1]['engagement']['reactions'], [{'count': '4', 'emoji': '⭐'}])
             browser.close()
 
 

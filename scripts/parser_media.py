@@ -63,12 +63,20 @@ class MessagePhotos:
             pass
 
     def _bytes(self, url):
+        if url.startswith("data:image/"):
+            header, _, payload = url.partition(",")
+            if ";base64" in header and payload:
+                try:
+                    return base64.b64decode(payload, validate=True)
+                except Exception:
+                    return b""
+            return b""
         if url.startswith("blob:"):
             # Только blob текущей страницы. Не делаем серверных запросов по ссылкам из чата.
             encoded = self.page.evaluate("""async ({url, limit}) => {
               if (!url.startsWith('blob:' + location.origin + '/')) return null;
               const controller = new AbortController();
-              const timer = setTimeout(() => controller.abort(), 1500);
+              const timer = setTimeout(() => controller.abort(), 3000);
               try {
                 const response = await fetch(url, {signal: controller.signal});
                 const blob = await response.blob();
@@ -83,7 +91,50 @@ class MessagePhotos:
             }""", {"url": url, "limit": MAX_BYTES})
             return base64.b64decode(encoded, validate=True) if encoded else b""
         response = self.responses.get(url)
-        return response.body() if response else b""
+        if response:
+            try:
+                body = response.body()
+                if body:
+                    return body
+            except Exception:
+                pass
+        if url.startswith("https://") and hasattr(self.page, "evaluate"):
+            try:
+                encoded = self.page.evaluate("""async ({url, limit}) => {
+                  const controller = new AbortController();
+                  const timer = setTimeout(() => controller.abort(), 3000);
+                  try {
+                    const response = await fetch(url, {credentials: 'include', signal: controller.signal});
+                    if (!response.ok) return null;
+                    const blob = await response.blob();
+                    if (blob.size > limit) return null;
+                    return await new Promise(resolve => {
+                      const reader = new FileReader();
+                      reader.onload = () => resolve(String(reader.result).split(',')[1]);
+                      reader.onerror = () => resolve(null);
+                      reader.readAsDataURL(blob);
+                    });
+                  } catch { return null; } finally { clearTimeout(timer); }
+                }""", {"url": url, "limit": MAX_BYTES})
+                if encoded:
+                    data = base64.b64decode(encoded, validate=True)
+                    if data:
+                        return data
+            except Exception:
+                pass
+            if hasattr(self.page, "locator"):
+                try:
+                    match_idx = self.page.evaluate("""(targetUrl) => {
+                      const imgs = Array.from(document.querySelectorAll('img'));
+                      return imgs.findIndex(img => img.complete && img.naturalWidth >= 40 && img.naturalHeight >= 40 && (img.currentSrc === targetUrl || img.src === targetUrl));
+                    }""", url)
+                    if isinstance(match_idx, int) and match_idx >= 0:
+                        img_loc = self.page.locator("img").nth(match_idx)
+                        img_loc.scroll_into_view_if_needed(timeout=1500)
+                        return img_loc.screenshot(type="jpeg", quality=92, timeout=2000, animations="disabled")
+                except Exception:
+                    pass
+        return b""
 
     def _video_preview_bytes(self, group):
         data_url = group.get("videoDataUrl")
@@ -143,7 +194,15 @@ class MessagePhotos:
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             usage = sum(file.stat().st_size for file in directory.iterdir() if file.is_file())
             total = 0
-            work_deadline = deadline(45)
+            work_deadline = deadline(60)
+            if hasattr(self.page, "locator"):
+                try:
+                    self.page.evaluate("""() => {
+                      const scroller = document.querySelector('.history .scrollListScrollable');
+                      if (scroller) scroller.scrollTop = scroller.scrollHeight;
+                    }""")
+                except Exception:
+                    pass
             # Байты сохраняются до следующей прокрутки, пока MAX не отозвал blob.
             for message in reversed(messages):
                 if time.monotonic() >= work_deadline:

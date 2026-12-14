@@ -1,80 +1,137 @@
 // Дополняет уже найденный текст: не меняет селекторы и правила основного парсера.
 async (input) => {
   const messages = Array.isArray(input) ? input : input.messages;
-  const budgetMs = Array.isArray(input) ? 30000 : Math.max(0, Math.min(30000, input.budgetMs));
+  const budgetMs = Array.isArray(input) ? 30000 : Math.max(0, Math.min(45000, input.budgetMs));
   const textSelector = '[class*="MessageText"], [class*="messageText"], .text-content, [class*="text-content"]';
   const boundarySelector = '[data-mid], [role="article"], article, div[data-id], .MessageList .Message, .messageWrapper, [class*="messageItem"], [class*="MessageItem"], [class*="message-item"]';
   const candidateSelector = '[data-mid], [role="article"], article, div[data-id], .MessageList .Message, [class*="Message"], [class*="message"], ' + textSelector;
   const normalize = value => String(value || '').replace(/\s+/g, ' ').trim();
   const textOf = node => normalize(node.innerText || node.textContent);
   const visible = node => { const box = node.getBoundingClientRect(); return box.width > 150 && box.height > 0; };
-  const baseExcluded = '[class*="avatar" i], [class*="sticker" i], [class*="emoji" i], [class*="link-preview" i], [class*="linkPreview" i], [class*="urlPreview" i]';
-  const excluded = baseExcluded + ', .video, video';
-  const isRemoteOrBlob = url => typeof url === 'string' && /^(https:\/\/|blob:)/.test(url);
+  const baseExcluded = '[class*="avatar" i], [class*="sticker" i], [class*="emoji" i], [class*="link-preview" i], [class*="linkPreview" i], [class*="urlPreview" i], button.reaction, .reactions';
+  const videoSelector = '.video, video, [class*="videoPlayer" i], [class*="video-player" i], [class*="videoPreview" i], [class*="videoContainer" i], [class*="mediaVideo" i], [data-video]';
+  const excluded = baseExcluded + ', ' + videoSelector;
+  const isImageSource = url => typeof url === 'string' && (
+    /^(https:\/\/|blob:)/.test(url)
+    || (/^data:image\/(?:jpeg|jpg|png|webp|gif);base64,/i.test(url) && url.length > 120)
+  );
+  const extractUrlsFromStyle = (node) => {
+    const found = [];
+    const background = getComputedStyle(node).backgroundImage;
+    for (const match of background.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/g)) {
+      const url = match[1] ?? match[2] ?? match[3].trim();
+      if (isImageSource(url)) found.push(url);
+    }
+    return found;
+  };
+  const isLoadedImage = (img, minW, minH) => {
+    if (!img || !img.complete || !img.naturalWidth || !img.naturalHeight) return false;
+    if (img.naturalWidth < minW || img.naturalHeight < minH) return false;
+    return isImageSource(img.currentSrc || img.src);
+  };
+  const siblingLoadedImage = (placeholder, container) => {
+    const tile = placeholder.closest('.tile, [class*="tile" i], [class*="item" i], [class*="photo" i]') || placeholder.parentElement;
+    if (!tile || tile === container || !container.contains(tile)) return null;
+    if (tile.querySelectorAll('.image-placeholder').length > 1) return null;
+    const siblingImg = Array.from(tile.querySelectorAll('img')).find(img => !placeholder.contains(img) && isLoadedImage(img, 40, 40));
+    return siblingImg || null;
+  };
+  const isVideoNode = (node) => {
+    if (!node || node.closest(baseExcluded)) return false;
+    if (node.tagName === 'VIDEO' || node.matches(videoSelector)) return true;
+    return Boolean(node.closest('.media') && node.querySelector('video') && !node.matches('.media, .messageWrapper, .bubble, .bubbleContent'));
+  };
   const inspect = container => {
     const entries = [];
     // В MAX img появляется внутри image-placeholder только после прокрутки к фото.
     // Миниатюрный data:image фон заглушки не является исходной фотографией.
     for (const node of container.querySelectorAll('*')) {
       if (entries.length >= 6) break;
-      if (node.closest(excluded)) continue;
+      if (node.closest(excluded) || isVideoNode(node)) continue;
       const box = node.getBoundingClientRect();
-      if (box.width < 100 || box.height < 60) continue;
+      const inMedia = Boolean(node.closest('.media'));
+      const minBoxW = inMedia ? 48 : 100;
+      const minBoxH = inMedia ? 48 : 60;
+      if (box.width < minBoxW || box.height < minBoxH) continue;
+      const minNatW = inMedia ? 40 : 80;
+      const minNatH = inMedia ? 40 : 60;
+
       if (node.matches('.image-placeholder') || node.tagName === 'IMG') {
         if (node.tagName === 'IMG' && node.closest('.image-placeholder')) continue;
-        const img = node.tagName === 'IMG' ? node : node.querySelector('img');
-        const url = img && img.complete && img.naturalWidth >= 120 && img.naturalHeight >= 80 ? img.currentSrc || img.src : null;
+        if (node.matches('.image-placeholder')) {
+          const siblingImg = siblingLoadedImage(node, container);
+          if (siblingImg) continue;
+          const img = node.querySelector('img');
+          if (img) {
+            const url = isLoadedImage(img, minNatW, minNatH) ? (img.currentSrc || img.src) : null;
+            // Иконка < 40px, полностью загруженная извне, не должна вечно блокировать альбом как pending.
+            if (!url && img.complete && img.naturalWidth > 0 && img.naturalWidth < 40 && img.naturalHeight < 40 && !isImageSource(img.currentSrc || img.src)) continue;
+            entries.push({ target: node, url });
+            continue;
+          }
+          const styleUrls = extractUrlsFromStyle(node);
+          if (styleUrls.length) {
+            for (const url of styleUrls) {
+              if (entries.length < 6) entries.push({ target: node, url });
+            }
+          } else {
+            entries.push({ target: node, url: null });
+          }
+          continue;
+        }
+        const img = node;
+        if (img.complete && img.naturalWidth > 0 && img.naturalWidth < 40 && img.naturalHeight < 40) continue;
+        const url = isLoadedImage(img, minNatW, minNatH) ? (img.currentSrc || img.src) : null;
         entries.push({ target: node, url });
       } else {
-        const background = getComputedStyle(node).backgroundImage;
-        for (const match of background.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/g)) {
-          const url = match[1] ?? match[2] ?? match[3].trim();
-          if (isRemoteOrBlob(url) && entries.length < 6) entries.push({ target: node, url });
+        for (const url of extractUrlsFromStyle(node)) {
+          if (entries.length < 6) entries.push({ target: node, url });
         }
       }
     }
-    return { urls: [...new Set(entries.map(entry => entry.url).filter(Boolean))], pending: entries.filter(entry => !entry.url).map(entry => entry.target) };
+    return {
+      found: true,
+      urls: [...new Set(entries.map(entry => entry.url).filter(Boolean))],
+      pending: entries.filter(entry => !entry.url).map(entry => entry.target),
+    };
   };
   const inspectVideo = container => {
-    const videos = Array.from(container.querySelectorAll('.video, video')).filter(node => {
+    const videos = Array.from(container.querySelectorAll(videoSelector)).filter(node => {
       if (node.closest(baseExcluded)) return false;
-      const outerVideo = node.tagName === 'VIDEO' ? node.parentElement?.closest('.video') : null;
-      if (outerVideo && container.contains(outerVideo)) return false;
+      if (node.matches('.messageWrapper, .bubble, .bubbleContent, .media, .text')) return false;
+      const outerVideo = node.tagName === 'VIDEO' ? node.parentElement?.closest(videoSelector) : null;
+      if (outerVideo && container.contains(outerVideo) && !outerVideo.matches('.messageWrapper, .bubble, .bubbleContent, .media')) return false;
       const box = node.getBoundingClientRect();
-      return box.width >= 100 && box.height >= 60;
+      return box.width >= 80 && box.height >= 48;
     });
     if (!videos.length) return null;
     const target = videos[0];
     const videoEl = target.tagName === 'VIDEO' ? target : target.querySelector('video');
     const poster = videoEl?.getAttribute('poster') || '';
-    if (isRemoteOrBlob(poster)) return { urls: [poster], pending: [] };
+    if (isImageSource(poster)) return { found: true, urls: [poster], pending: [] };
     for (const child of [target, ...Array.from(target.querySelectorAll('img, .image-placeholder, [style*="background-image"]'))]) {
       if (child.tagName === 'IMG') {
         const src = child.currentSrc || child.src;
-        if (child.complete && child.naturalWidth >= 120 && child.naturalHeight >= 80 && isRemoteOrBlob(src)) {
-          return { urls: [src], pending: [] };
-        }
-        return { urls: [], pending: [], pendingVideo: target };
+        if (isLoadedImage(child, 40, 40)) return { found: true, urls: [src], pending: [] };
+        return { found: true, urls: [], pending: [], pendingVideo: target, videoTarget: target };
       }
       if (child.matches('.image-placeholder')) {
         const img = child.querySelector('img');
         const src = img && (img.currentSrc || img.src);
-        if (img && img.complete && img.naturalWidth >= 120 && img.naturalHeight >= 80 && isRemoteOrBlob(src)) {
-          return { urls: [src], pending: [] };
-        }
-        return { urls: [], pending: [], pendingVideo: target };
+        if (img && isLoadedImage(img, 40, 40)) return { found: true, urls: [src], pending: [] };
+        const styleUrls = extractUrlsFromStyle(child);
+        if (styleUrls.length) return { found: true, urls: [styleUrls[0]], pending: [] };
+        return { found: true, urls: [], pending: [], pendingVideo: target, videoTarget: target };
       }
-      const bg = getComputedStyle(child).backgroundImage;
-      for (const match of bg.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/g)) {
-        const url = match[1] ?? match[2] ?? match[3].trim();
-        if (isRemoteOrBlob(url)) return { urls: [url], pending: [] };
-      }
+      const styleUrls = extractUrlsFromStyle(child);
+      if (styleUrls.length) return { found: true, urls: [styleUrls[0]], pending: [] };
     }
     return {
+      found: true,
       urls: [],
       pending: [],
       videoTarget: target,
-      videoReady: Boolean(videoEl && videoEl.readyState >= 2 && videoEl.videoWidth >= 100 && videoEl.videoHeight >= 60),
+      videoReady: Boolean(videoEl && videoEl.readyState >= 2 && videoEl.videoWidth >= 80 && videoEl.videoHeight >= 48),
     };
   };
   const inspectOrVideo = container => {
@@ -85,7 +142,7 @@ async (input) => {
   };
   const captureVideoPreview = target => {
     const videoEl = target.tagName === 'VIDEO' ? target : target.querySelector('video');
-    if (videoEl && videoEl.readyState >= 2 && videoEl.videoWidth >= 100 && videoEl.videoHeight >= 60) {
+    if (videoEl && videoEl.readyState >= 2 && videoEl.videoWidth >= 80 && videoEl.videoHeight >= 48) {
       try {
         const scale = Math.min(1, 1280 / videoEl.videoWidth);
         const canvas = document.createElement('canvas');
@@ -100,13 +157,20 @@ async (input) => {
       } catch { /* Внешний поток без CORS перехватываем снимком видимого блока ниже. */ }
     }
     const rect = target.getBoundingClientRect();
+    let headerBottom = 0;
+    for (const hdr of document.querySelectorAll('.top-info, .chat-info, .ChatHeader, [class*="ChatHeader"], [class*="chat-header"], header')) {
+      const hBox = hdr.getBoundingClientRect();
+      if (hBox.top <= 4 && hBox.bottom > headerBottom && hBox.bottom < (window.innerHeight || 800) * 0.4 && hBox.width > 150) {
+        headerBottom = hBox.bottom;
+      }
+    }
     const x = Math.max(0, rect.left);
-    const y = Math.max(0, rect.top);
+    const y = Math.max(headerBottom, rect.top, 0);
     const right = Math.min(window.innerWidth || 0, rect.right);
     const bottom = Math.min(window.innerHeight || 0, rect.bottom);
     const width = Math.floor(right - x);
     const height = Math.floor(bottom - y);
-    if (width >= 100 && height >= 60) {
+    if (width >= 80 && height >= 48) {
       return { videoClip: { x: Math.floor(x), y: Math.floor(y), width, height } };
     }
     return {};
@@ -119,13 +183,67 @@ async (input) => {
     const full = textOf(wrapper);
     return Boolean(full && expectedTexts.includes(full));
   };
+  const wrapperTime = (wrapper) => {
+    const meta = wrapper.querySelector('.bubbleContent > .meta');
+    return normalize(meta?.textContent).match(/\b((?:[01]?\d|2[0-3]):[0-5]\d)\b/)?.[1] || '';
+  };
+  const wrapperHasId = (node, id) => {
+    if (!id) return false;
+    const attrMatch = (el) => [el?.getAttribute('data-mid'), el?.getAttribute('data-id'), el?.getAttribute('data-message-id')].includes(id);
+    if (attrMatch(node) || attrMatch(node.closest('[data-mid], [data-id], [data-message-id]'))) return true;
+    try {
+      return Boolean(node.querySelector(`[data-mid="${CSS.escape(id)}"], [data-id="${CSS.escape(id)}"], [data-message-id="${CSS.escape(id)}"]`));
+    } catch { return false; }
+  };
+  const narrowDuplicateWrappers = (wrappers, message) => {
+    if (wrappers.length <= 1) return wrappers;
+    let pool = wrappers;
+    const expectedTime = message.engagement?.time;
+    if (expectedTime) {
+      const byTime = pool.filter(w => wrapperTime(w) === expectedTime);
+      if (byTime.length === 1) return byTime;
+      if (byTime.length > 0 && byTime.length < pool.length) pool = byTime;
+    }
+    if (message.prevText || message.nextText) {
+      const allWrappers = Array.from(document.querySelectorAll('.messageWrapper'));
+      const byNeighbor = pool.filter(w => {
+        const idx = allWrappers.indexOf(w);
+        if (idx < 0) return false;
+        const prev = idx > 0 ? textOf(allWrappers[idx - 1].querySelector('.bubbleContent > .text') || allWrappers[idx - 1]).slice(0, 140) : '';
+        const next = idx + 1 < allWrappers.length ? textOf(allWrappers[idx + 1].querySelector('.bubbleContent > .text') || allWrappers[idx + 1]).slice(0, 140) : '';
+        const prevOk = !message.prevText || (message.prevText === 'Медиапубликация' ? !prev : prev === message.prevText);
+        const nextOk = !message.nextText || (message.nextText === 'Медиапубликация' ? !next : next === message.nextText);
+        return prevOk && nextOk;
+      });
+      if (byNeighbor.length === 1) return byNeighbor;
+      if (byNeighbor.length > 0 && byNeighbor.length < pool.length) pool = byNeighbor;
+    }
+    if (message.domIndex != null && /^\d+$/.test(String(message.domIndex))) {
+      const targetIdx = Number(message.domIndex);
+      const withIdx = pool.map(w => ({
+        w,
+        idx: Number(w.closest('[data-index]')?.getAttribute('data-index')),
+      })).filter(item => Number.isFinite(item.idx));
+      if (withIdx.length === pool.length && new Set(withIdx.map(item => item.idx)).size === withIdx.length) {
+        withIdx.sort((a, b) => Math.abs(a.idx - targetIdx) - Math.abs(b.idx - targetIdx));
+        return [withIdx[0].w];
+      }
+    }
+    return pool;
+  };
   const locate = message => {
     const candidates = Array.from(document.querySelectorAll(candidateSelector));
     const text = normalize(message.text.split('\n\nКонтакты (ссылки): ')[0]);
-    if (!text) return { urls: [] };
+    if (!text) return { found: true, urls: [] };
     const stableBody = normalize(message.engagement?.body?.split('\n\nКонтакты (ссылки): ')[0]);
     const expectedTexts = [...new Set([stableBody, text].filter(Boolean))];
     const isMediaOnly = text === 'Медиапубликация' && (!stableBody || stableBody === 'Медиапубликация');
+
+    if (message.id) {
+      const wrapperById = Array.from(document.querySelectorAll('.messageWrapper'))
+        .filter(wrapper => wrapperHasId(wrapper, message.id) && wrapperMatchesText(wrapper, expectedTexts, isMediaOnly));
+      if (wrapperById.length === 1) return inspectOrVideo(wrapperById[0]);
+    }
 
     // Индекс может сместиться при виртуальной прокрутке MAX: всегда подтверждаем текст внутри обёртки.
     if (message.domIndex != null) {
@@ -135,7 +253,11 @@ async (input) => {
         .flatMap(node => Array.from(node.querySelectorAll('.messageWrapper')))
         .filter(wrapper => wrapperMatchesText(wrapper, expectedTexts, isMediaOnly));
       if (wrappers.length === 1) return inspectOrVideo(wrappers[0]);
-      if (wrappers.length > 1) return { urls: [], error: 'Не удалось однозначно связать фотографии с сообщением MAX' };
+      if (wrappers.length > 1) {
+        const narrowed = narrowDuplicateWrappers(wrappers, message);
+        if (narrowed.length === 1) return inspectOrVideo(narrowed[0]);
+        return { found: true, urls: [], error: 'Не удалось однозначно связать фотографии с сообщением MAX' };
+      }
     }
     // Счётчики меняются во время загрузки фото. Сопоставляем стабильное тело сообщения,
     // сохраняя границу messageWrapper и проверку единственности совпадения.
@@ -144,17 +266,18 @@ async (input) => {
         .filter(node => wrapperMatchesText(node, expectedTexts, isMediaOnly));
       const indexed = wrappers.filter(node => message.domIndex != null
         && node.closest('[data-index]')?.getAttribute('data-index') === message.domIndex);
-      const matched = indexed.length === 1 ? indexed : wrappers;
-      if (matched.length === 1) return inspectOrVideo(matched[0]);
-      if (wrappers.length > 1) return { urls: [], error: 'Не удалось однозначно связать фотографии с сообщением MAX' };
+      const pool = indexed.length === 1 ? indexed : narrowDuplicateWrappers(wrappers, message);
+      if (pool.length === 1) return inspectOrVideo(pool[0]);
+      if (wrappers.length > 1) return { found: true, urls: [], error: 'Не удалось однозначно связать фотографии с сообщением MAX' };
     }
     const byId = message.id ? candidates.filter(node => visible(node)
-      && [node.getAttribute('data-mid'), node.getAttribute('data-id'), node.getAttribute('data-message-id')].includes(message.id)
+      && wrapperHasId(node, message.id)
       && (isMediaOnly || expectedTexts.some(expected => textOf(node).includes(expected)))) : [];
     const matches = byId.length ? byId : candidates.filter(node => visible(node) && expectedTexts.includes(textOf(node)));
     // Совпавшие вложенные узлы относятся к одному сообщению; одинаковые соседние сообщения — нет.
     const leaves = matches.filter(node => !matches.some(other => other !== node && node.contains(other)));
     if (leaves.length !== 1) return {
+      found: false,
       urls: [],
       error: leaves.length ? 'Не удалось однозначно связать фотографии с сообщением MAX' : 'Не найден контейнер сообщения MAX для сбора фотографий',
     };
@@ -172,23 +295,69 @@ async (input) => {
       const state = inspectOrVideo(container);
       if (state.urls.length || state.pending.length || state.pendingVideo || state.videoTarget) return state;
     }
-    return { urls: [] };
+    return { found: true, urls: [] };
+  };
+  const revealMissingMessage = async (message, initialState, deadline) => {
+    if (initialState.found || initialState.error?.includes('однозначно')) return initialState;
+    const scroller = document.querySelector('.history .scrollListScrollable');
+    if (!scroller) return initialState;
+    const targetIdx = message.domIndex != null && /^\d+$/.test(String(message.domIndex)) ? Number(message.domIndex) : null;
+    for (let step = 0; step < 8 && Date.now() < deadline; step++) {
+      const indices = Array.from(document.querySelectorAll('.history [data-index]'))
+        .map(el => Number(el.getAttribute('data-index')))
+        .filter(Number.isFinite);
+      if (targetIdx !== null && indices.length) {
+        const minIdx = Math.min(...indices);
+        const maxIdx = Math.max(...indices);
+        const delta = Math.max(200, Math.floor((scroller.clientHeight || 500) * 0.75));
+        if (targetIdx < minIdx) scroller.scrollTop = Math.max(0, scroller.scrollTop - delta);
+        else if (targetIdx > maxIdx) scroller.scrollTop = Math.min(scroller.scrollHeight, scroller.scrollTop + delta);
+        else break;
+      } else {
+        const delta = Math.max(200, Math.floor((scroller.clientHeight || 500) * 0.75));
+        if (scroller.scrollTop <= 0) break;
+        scroller.scrollTop = Math.max(0, scroller.scrollTop - delta);
+      }
+      await new Promise(resolve => setTimeout(resolve, 120));
+      const next = locate(message);
+      if (next.found) return next;
+    }
+    return initialState;
   };
   const deadline = Date.now() + budgetMs;
   const groups = [];
   for (const message of messages) {
-    let state = locate(message);
-    const messageDeadline = Math.min(deadline, Date.now() + 6000);
+    let state = await revealMissingMessage(message, locate(message), deadline);
+    const messageDeadline = Math.min(deadline, Date.now() + 7000);
+    let attempt = 0;
     while (state.pending?.length && Date.now() < messageDeadline) {
-      // Прокручиваем только однозначно найденное вложение; не открываем медиапросмотрщик.
-      state.pending[0].scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      // Прокручиваем по очереди все незагрузившиеся плитки, чтобы сработал ленивый загрузчик MAX.
+      const pendingNode = state.pending[attempt % state.pending.length];
+      pendingNode.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      if (attempt > 0 && attempt % 5 === 0) {
+        const scroller = document.querySelector('.history .scrollListScrollable');
+        if (scroller) {
+          scroller.scrollTop = Math.max(0, scroller.scrollTop - 24);
+          await new Promise(resolve => setTimeout(resolve, 40));
+          pendingNode.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+        }
+      }
+      attempt++;
       await new Promise(resolve => setTimeout(resolve, 100));
       // MAX может заменить узлы при виртуализации списка. Повторно проверяем привязку к тексту.
       state = locate(message);
     }
-    const videoDeadline = Math.min(deadline, Date.now() + 1800);
+    const videoDeadline = Math.min(deadline, Date.now() + 2000);
     while (!state.urls?.length && !state.pending?.length && (state.pendingVideo || (state.videoTarget && !state.videoReady)) && Date.now() < videoDeadline) {
-      (state.pendingVideo || state.videoTarget).scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      const targetNode = state.pendingVideo || state.videoTarget;
+      targetNode.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      const videoEl = targetNode.tagName === 'VIDEO' ? targetNode : targetNode.querySelector?.('video');
+      if (videoEl && videoEl.readyState === 0) {
+        try {
+          videoEl.muted = true;
+          videoEl.play().then(() => videoEl.pause()).catch(() => {});
+        } catch {}
+      }
       await new Promise(resolve => setTimeout(resolve, 150));
       state = locate(message);
     }
@@ -201,6 +370,7 @@ async (input) => {
       groups.push({ urls: [], error: state.error });
     } else if (!state.urls?.length && state.videoTarget) {
       state.videoTarget.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      await new Promise(resolve => setTimeout(resolve, 120));
       groups.push({ urls: [], ...captureVideoPreview(state.videoTarget) });
     } else {
       groups.push({ urls: state.urls });

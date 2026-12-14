@@ -1,10 +1,20 @@
 // Читаем только DOM одного сообщения. Анимации реакций MAX представлены canvas.
 async ({ messages, budgetMs }) => {
   const norm = value => String(value || '').replace(/\s+/g, ' ').trim();
+  const hasEmojiGlyph = value => /(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|[\u2600-\u27BF])/u.test(value);
   let iconBytes = 0;
   const images = new Set();
   const results = new Array(messages.length).fill(null);
-  const deadline = Date.now() + Math.min(8000, budgetMs);
+  const deadline = Date.now() + Math.min(12000, budgetMs);
+  const wrapperTime = wrapper => norm(wrapper.querySelector('.bubbleContent > .meta')?.textContent).match(/\b((?:[01]?\d|2[0-3]):[0-5]\d)\b/)?.[1] || '';
+  const wrapperHasId = (node, id) => {
+    if (!id) return false;
+    const hit = el => [el?.getAttribute('data-mid'), el?.getAttribute('data-id'), el?.getAttribute('data-message-id')].includes(id);
+    if (hit(node) || hit(node.closest('[data-mid], [data-id], [data-message-id]'))) return true;
+    try {
+      return Boolean(node.querySelector(`[data-mid="${CSS.escape(id)}"], [data-id="${CSS.escape(id)}"], [data-message-id="${CSS.escape(id)}"]`));
+    } catch { return false; }
+  };
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
     const wrappers = Array.from(document.querySelectorAll('.messageWrapper'));
@@ -20,24 +30,48 @@ async ({ messages, budgetMs }) => {
     const matches = wrappers.filter(matchesWrapper);
     const indexed = matches.filter(node => message.domIndex != null
       && node.closest('[data-index]')?.getAttribute('data-index') === message.domIndex);
-    const byId = message.id
-      ? matches.filter(node => [node.getAttribute('data-mid'), node.getAttribute('data-id'), node.getAttribute('data-message-id')].includes(message.id)
-        || Boolean(node.querySelector(`[data-mid="${CSS.escape(message.id)}"], [data-id="${CSS.escape(message.id)}"], [data-message-id="${CSS.escape(message.id)}"]`)))
-      : [];
-    const matched = byId.length === 1 ? byId : indexed.length === 1 ? indexed : matches;
+    const byId = message.id ? matches.filter(node => wrapperHasId(node, message.id)) : [];
+    let matched = byId.length === 1 ? byId : indexed.length === 1 ? indexed : matches;
+    if (matched.length > 1 && message.engagement?.time) {
+      const byTime = matched.filter(node => wrapperTime(node) === message.engagement.time);
+      if (byTime.length >= 1) matched = byTime;
+    }
+    if (matched.length > 1 && (message.prevText || message.nextText)) {
+      const byNeighbor = matched.filter(node => {
+        const pos = wrappers.indexOf(node);
+        if (pos < 0) return false;
+        const prev = pos > 0 ? norm(wrappers[pos - 1].querySelector('.bubbleContent > .text')?.innerText || wrappers[pos - 1].innerText).slice(0, 140) : '';
+        const next = pos + 1 < wrappers.length ? norm(wrappers[pos + 1].querySelector('.bubbleContent > .text')?.innerText || wrappers[pos + 1].innerText).slice(0, 140) : '';
+        const prevOk = !message.prevText || (message.prevText === 'Медиапубликация' ? !prev : prev === message.prevText);
+        const nextOk = !message.nextText || (message.nextText === 'Медиапубликация' ? !next : next === message.nextText);
+        return prevOk && nextOk;
+      });
+      if (byNeighbor.length === 1) matched = byNeighbor;
+    }
     if (matched.length !== 1) continue;
     let root = matched[0];
     const icon = button => {
-      const emoji = button.querySelector('img[alt]')?.getAttribute('alt') ?? button.querySelector('.animoji')?.getAttribute('aria-label');
-      if (emoji && emoji.length <= 32 && /\p{Extended_Pictographic}/u.test(emoji)) return { emoji };
-      const canvas = button.querySelector('canvas');
+      const labelCandidate = button.querySelector('img[alt]')?.getAttribute('alt')
+        ?? button.querySelector('img[aria-label]')?.getAttribute('aria-label')
+        ?? button.querySelector('.animoji')?.getAttribute('aria-label')
+        ?? button.getAttribute('aria-label');
+      const trimmedLabel = labelCandidate ? norm(labelCandidate) : '';
+      if (trimmedLabel && trimmedLabel.length <= 32 && hasEmojiGlyph(trimmedLabel)) return { emoji: trimmedLabel };
+      const clone = button.cloneNode(true);
+      clone.querySelectorAll('.counter').forEach(el => el.remove());
+      const inlineEmoji = norm(clone.textContent);
+      if (inlineEmoji && inlineEmoji.length <= 16 && hasEmojiGlyph(inlineEmoji)) return { emoji: inlineEmoji };
+      const source = button.querySelector('canvas') || button.querySelector('img');
       try {
-        if (canvas && canvas.width > 0 && canvas.height > 0 && canvas.width <= 512 && canvas.height <= 512) {
+        const isCanvas = source?.tagName === 'CANVAS';
+        const w = isCanvas ? source.width : source?.naturalWidth;
+        const h = isCanvas ? source.height : source?.naturalHeight;
+        if (source && (isCanvas || source.complete) && w > 0 && h > 0 && w <= 512 && h <= 512) {
           // Прозрачный кадр не подменяет реакцию пустым изображением.
           const copy = document.createElement('canvas');
           copy.width = 32; copy.height = 32;
           const context = copy.getContext('2d');
-          context.drawImage(canvas, 0, 0, 32, 32);
+          context.drawImage(source, 0, 0, 32, 32);
           const pixels = context.getImageData(0, 0, copy.width, copy.height).data;
           if (pixels && pixels.some((value, idx) => idx % 4 === 3 && value > 0)) {
             const image = copy.toDataURL('image/png');

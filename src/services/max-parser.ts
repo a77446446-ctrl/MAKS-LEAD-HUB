@@ -356,7 +356,10 @@ async function enrichExistingLead(
   if (existing.category.showReactions && message.engagement) {
     const next = normalizeEngagement({ ...Object(message.engagement), body: lookup.original }, true);
     if (next) {
-      const prev = normalizeEngagement(existing.sourceEngagement, true);
+      const prevRaw = existing.sourceEngagement && typeof existing.sourceEngagement === 'object'
+        ? { ...(existing.sourceEngagement as Record<string, unknown>), body: (existing.sourceEngagement as Record<string, unknown>).body || lookup.original }
+        : existing.sourceEngagement;
+      const prev = normalizeEngagement(prevRaw, true);
       const merged = { ...prev, ...next, body: '' };
       if (!next.reactions.some(reaction => reaction.emoji || reaction.image) && prev?.reactions.length) {
         merged.reactions = prev.reactions;

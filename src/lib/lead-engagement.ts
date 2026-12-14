@@ -19,7 +19,7 @@ export function normalizeEngagement(value: unknown, show: boolean): LeadEngageme
     const amount = count(item.count);
     if (!amount) continue;
     const reaction: LeadEngagement['reactions'][number] = { count: amount };
-    if (typeof item.emoji === 'string' && item.emoji.length <= 32 && /\p{Extended_Pictographic}/u.test(item.emoji)) reaction.emoji = item.emoji;
+    if (typeof item.emoji === 'string' && item.emoji.length <= 32 && /(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|[\u2600-\u27BF])/u.test(item.emoji)) reaction.emoji = item.emoji;
     if (typeof item.image === 'string' && item.image.length <= 12000 && /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(item.image)) reaction.image = item.image;
     reactions.push(reaction);
   }
@@ -36,6 +36,9 @@ export function normalizeEngagement(value: unknown, show: boolean): LeadEngageme
 /** У старых записей эмодзи утрачены: убираем хвост, не приписывая цифрам значения. */
 export function presentLeadEngagement(rawText: string, value: unknown) {
   const row = value && typeof value === 'object' ? value as Record<string, unknown> : null;
-  const engagement = normalizeEngagement(value, row?.show === true);
-  return { text: engagement?.body || cleanLeadText(rawText), engagement };
+  const fallbackBody = row && (!row.body || (typeof row.body === 'string' && !row.body.trim())) && rawText.trim()
+    ? { ...row, body: rawText }
+    : value;
+  const engagement = normalizeEngagement(fallbackBody, row?.show === true);
+  return { text: row && typeof row.body === 'string' && row.body.trim() ? engagement?.body || cleanLeadText(rawText) : cleanLeadText(rawText), engagement };
 }
