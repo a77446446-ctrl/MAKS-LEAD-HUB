@@ -151,3 +151,14 @@ test('обратный отсчёт парсера рассчитывается 
   assert.equal(remainingParserSeconds(1_000_000, 180, 995_000), 180);
   assert.equal(remainingParserSeconds(1_000_000, 180, 1_250_000), 0);
 });
+
+test('журнал событий в настройках не обрезает диагностику фото и позволяет копировать лог', async () => {
+  const { readFileSync } = await import('node:fs');
+  const source = readFileSync('src/app/(admin)/admin/settings/page.tsx', 'utf8');
+  const start = source.indexOf('aria-label="Журнал событий парсинга"');
+  const end = source.indexOf('Очередь чатов', start);
+  const logRegion = source.slice(start, end);
+  assert.equal(logRegion.includes('whitespace-pre-wrap break-words'), true);
+  assert.equal(logRegion.includes('truncate'), false);
+  assert.equal(source.includes('Скопировать весь лог'), true);
+});

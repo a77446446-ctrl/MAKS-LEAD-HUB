@@ -32,7 +32,9 @@ import {
   Server,
   Unlock,
   Sparkles,
-  Coins
+  Coins,
+  Copy,
+  Check
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { AI_ENABLED_KEY, AI_PROVIDER_KEY, AI_PROVIDERS, isAiProvider } from '@/lib/ai-analysis-settings';
@@ -134,6 +136,7 @@ export default function SettingsPage() {
   const [authorizing, setAuthorizing] = useState(false);
   const [sessions, setSessions] = useState<MaksSession[]>([]);
   const [logs, setLogs] = useState<{ time: string, msg: string, type: 'info' | 'success' | 'error' }[]>([]);
+  const [logsCopied, setLogsCopied] = useState(false);
   
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [showUnsavedModal, setShowUnsavedModal] = useState<string | null>(null);
@@ -1124,21 +1127,40 @@ export default function SettingsPage() {
               <div className="w-8 h-8 border border-zinc-700 bg-zinc-950 rounded-none flex items-center justify-center text-white"><Activity size={14} /></div>
               <h3 className="font-bold text-[10px] uppercase tracking-[0.2em] text-zinc-400">Лог событий</h3>
             </div>
-            <span className="flex items-center gap-1 text-[7px] font-bold uppercase tracking-[0.2em] text-zinc-500">
-              {syncing && <Loader2 className="animate-spin" size={8} />}
-              {syncing ? 'ПАРСИНГ' : 'ГОТОВ'}
-            </span>
+            <div className="flex items-center gap-2">
+              {logs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const text = logs.map((l) => `[${l.time}] ${l.msg}`).join('\n');
+                    navigator.clipboard?.writeText(text).then(() => {
+                      setLogsCopied(true);
+                      setTimeout(() => setLogsCopied(false), 2000);
+                    }).catch(() => {});
+                  }}
+                  title="Скопировать весь лог"
+                  className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[8px] font-bold uppercase tracking-wider text-zinc-300 transition-colors hover:border-zinc-500 hover:text-white"
+                >
+                  {logsCopied ? <Check size={10} className="text-green-500" /> : <Copy size={10} />}
+                  <span>{logsCopied ? 'Скопировано' : 'Копировать'}</span>
+                </button>
+              )}
+              <span className="flex items-center gap-1 text-[7px] font-bold uppercase tracking-[0.2em] text-zinc-500">
+                {syncing && <Loader2 className="animate-spin" size={8} />}
+                {syncing ? 'ПАРСИНГ' : 'ГОТОВ'}
+              </span>
+            </div>
           </div>
           
           <div className="bg-zinc-950 p-3 rounded-lg border border-zinc-700 mb-6 flex flex-col shrink-0 h-[calc(10rem+1.5rem+2px)] min-h-[100px] resize-y overflow-hidden">
-            <div role="region" aria-label="Журнал событий парсинга" tabIndex={0} className="flex-1 min-h-0 overflow-auto text-[9px] font-mono font-bold leading-4 text-zinc-400 custom-scrollbar">
+            <div role="region" aria-label="Журнал событий парсинга" tabIndex={0} className="flex-1 min-h-0 overflow-auto text-[9px] font-mono font-bold leading-4 text-zinc-400 custom-scrollbar space-y-1">
               {logs.length === 0 ? (
                 <div className="text-zinc-600 italic h-full flex items-center justify-center">Ожидание...</div>
               ) : (
                 logs.map((log, i) => (
-                  <div key={i} className={cn("flex h-4 items-start gap-2", log.type === 'success' ? "text-green-500" : log.type === 'error' ? "text-red-500" : "")}>
-                    <span className="whitespace-nowrap">[{log.time}]</span>
-                    <span className="min-w-0 truncate select-text" title={log.msg}>{log.msg}</span>
+                  <div key={i} className={cn("flex min-h-4 items-start gap-2", log.type === 'success' ? "text-green-500" : log.type === 'error' ? "text-red-500" : "")}>
+                    <span className="shrink-0 whitespace-nowrap">[{log.time}]</span>
+                    <span className="min-w-0 flex-1 whitespace-pre-wrap break-words select-text" title={log.msg}>{log.msg}</span>
                   </div>
                 ))
               )}

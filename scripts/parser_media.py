@@ -40,13 +40,29 @@ class MessagePhotos:
         if reason and reason not in self.failed_media and len(self.failed_media) < 5:
             self.failed_media.append(reason)
 
+    def _is_relevant_network_failure(self, rtype, url, mime=""):
+        if rtype == "image":
+            return True
+        if rtype not in ("fetch", "xhr"):
+            return False
+        if mime.startswith("image/"):
+            return True
+        lower = str(url or "").lower()
+        if any(skip in lower for skip in ("sentry", "yandex", "google-analytics", "googletagmanager", "metrics")):
+            return False
+        # Внешние CDN или медиа-запросы SPA MAX (mycdn, oneme, okcdn и т.п.) при fetch/xhr-загрузке.
+        return bool(lower.startswith("https://") and not lower.startswith("https://web.max.ru/"))
+
     def _failed(self, request):
         try:
-            if getattr(request, "resource_type", None) != "image":
+            rtype = getattr(request, "resource_type", None)
+            url = getattr(request, "url", "")
+            if not self._is_relevant_network_failure(rtype, url):
                 return
             failure = request.failure
             reason = failure if isinstance(failure, str) else getattr(failure, "error_text", "") or "failed"
-            self._record_failure(str(reason)[:80])
+            prefix = "" if rtype == "image" else f"{rtype}:"
+            self._record_failure(f"{prefix}{str(reason)[:70]}")
         except Exception:
             pass
 
@@ -54,8 +70,14 @@ class MessagePhotos:
         try:
             response = request.response()
             if response:
-                if getattr(request, "resource_type", None) == "image" and getattr(response, "status", 200) >= 400:
-                    self._record_failure(f"HTTP {response.status}")
+                rtype = getattr(request, "resource_type", None)
+                status = getattr(response, "status", 200)
+                headers = getattr(response, "headers", None) or {}
+                mime = str(headers.get("content-type", "")).split(";", 1)[0].strip().lower() if hasattr(headers, "get") else ""
+                url = getattr(response, "url", "") or getattr(request, "url", "")
+                if status >= 400 and self._is_relevant_network_failure(rtype, url, mime):
+                    prefix = "" if rtype == "image" else f"{rtype}:"
+                    self._record_failure(f"{prefix}HTTP {status}")
                 self._remember(response)
         except Exception:
             pass
@@ -243,7 +265,7 @@ class MessagePhotos:
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             usage = sum(file.stat().st_size for file in directory.iterdir() if file.is_file())
             total = 0
-            work_deadline = deadline(90)
+            work_deadline = deadline(60)
             if hasattr(self.page, "locator"):
                 try:
                     self.page.evaluate("""() => {

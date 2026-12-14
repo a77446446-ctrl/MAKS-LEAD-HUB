@@ -1,7 +1,7 @@
 // Дополняет уже найденный текст: не меняет селекторы и правила основного парсера.
 async (input) => {
   const messages = Array.isArray(input) ? input : input.messages;
-  const budgetMs = Array.isArray(input) ? 30000 : Math.max(0, Math.min(90000, input.budgetMs));
+  const budgetMs = Array.isArray(input) ? 30000 : Math.max(0, Math.min(60000, input.budgetMs));
   const textSelector = '[class*="MessageText"], [class*="messageText"], .text-content, [class*="text-content"]';
   const boundarySelector = '[data-mid], [role="article"], article, div[data-id], .MessageList .Message, .messageWrapper, [class*="messageItem"], [class*="MessageItem"], [class*="message-item"]';
   const candidateSelector = '[data-mid], [role="article"], article, div[data-id], .MessageList .Message, [class*="Message"], [class*="message"], ' + textSelector;
@@ -18,6 +18,7 @@ async (input) => {
   const isDataImageUrl = url => typeof url === 'string'
     && /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,/i.test(url)
     && url.length > 120;
+  const isFullDataImageUrl = url => isDataImageUrl(url) && url.length > 2048;
   const extractUrlsFromStyle = (node) => {
     const found = [];
     const background = getComputedStyle(node).backgroundImage;
@@ -78,7 +79,8 @@ async (input) => {
           const siblingImg = siblingLoadedImage(node, container);
           if (siblingImg) continue;
           const imgs = Array.from(node.querySelectorAll('img'));
-          const loadedInner = imgs.find(img => isLoadedImage(img, minNatW, minNatH, false));
+          const loadedInner = imgs.find(img => isLoadedImage(img, minNatW, minNatH, false))
+            || imgs.find(img => img.complete && img.naturalWidth >= 200 && img.naturalHeight >= 140 && isFullDataImageUrl(img.currentSrc || img.src));
           if (loadedInner) {
             entries.push({ target: node, url: loadedInner.currentSrc || loadedInner.src });
             continue;
@@ -338,18 +340,25 @@ async (input) => {
     return document.querySelector('.history .scrollListScrollable, .scrollListScrollable');
   };
   const describePending = (node) => {
-    const pBox = node.getBoundingClientRect();
-    const cls = String(node.className || '').trim().split(/\s+/).filter(Boolean).slice(0, 2).join('.');
-    const tag = String(node.tagName || 'node').toLowerCase() + (cls ? '.' + cls : '');
-    const imgs = node.tagName === 'IMG' ? [node] : Array.from(node.querySelectorAll('img'));
-    const imgSummary = imgs.slice(0, 2).map(img => {
+    const summarizeImgs = (list) => list.slice(0, 2).map(img => {
       const src = img.currentSrc || img.src || '';
       const kind = !src ? 'empty' : src.startsWith('data:') ? 'data' : src.startsWith('blob:') ? 'blob' : 'https';
       return `${img.naturalWidth}x${img.naturalHeight}:${img.complete ? 'c1' : 'c0'}:${kind}`;
     }).join(',');
+    const pBox = node.getBoundingClientRect();
+    const cls = String(node.className || '').trim().split(/\s+/).filter(Boolean).slice(0, 2).join('.');
+    const tag = String(node.tagName || 'node').toLowerCase() + (cls ? '.' + cls : '');
+    const imgs = node.tagName === 'IMG' ? [node] : Array.from(node.querySelectorAll('img'));
+    const imgSummary = summarizeImgs(imgs);
+    const scope = node.closest('.tile, .media, .messageWrapper') || node.parentElement;
+    const siblingImgs = scope
+      ? Array.from(scope.querySelectorAll('img')).filter(img => img !== node && !node.contains(img))
+      : [];
+    const sibSummary = summarizeImgs(siblingImgs);
+    const canvases = Array.from((scope || node).querySelectorAll('canvas'));
     const bg = getComputedStyle(node).backgroundImage || '';
     const bgKind = !bg || bg === 'none' ? 'none' : bg.includes('data:') ? 'data' : bg.includes('blob:') ? 'blob' : 'url';
-    return `${tag} ${Math.round(pBox.width)}x${Math.round(pBox.height)}; imgs=${imgs.length}${imgSummary ? '[' + imgSummary + ']' : ''}; bg=${bgKind}`;
+    return `${tag} ${Math.round(pBox.width)}x${Math.round(pBox.height)}; imgs=${imgs.length}${imgSummary ? '[' + imgSummary + ']' : ''}; sib=${siblingImgs.length}${sibSummary ? '[' + sibSummary + ']' : ''}; can=${canvases.length}; ch=${node.children?.length || 0}; bg=${bgKind}`;
   };
   const revealMissingMessage = async (message, initialState, deadline) => {
     if (initialState.found || initialState.error?.includes('однозначно')) return initialState;
@@ -390,10 +399,10 @@ async (input) => {
         state = locate(message);
       }
     }
-    const messageDeadline = Math.min(deadline, Date.now() + 7500);
+    const messageDeadline = Math.min(deadline, Date.now() + 6000);
     let attempt = 0;
     while (state.pending?.length && Date.now() < messageDeadline) {
-      if (attempt === 0 || attempt === 13 || attempt === 27) {
+      if (attempt === 0 || attempt === 12 || attempt === 26) {
         // Ставим все ожидаемые плитки в видимую зону и не сбрасываем скроллом начатую загрузку.
         for (const pendingNode of state.pending) {
           pendingNode.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
@@ -401,12 +410,13 @@ async (input) => {
         const scroller = findScroller(state.pending[0]);
         if (scroller) {
           if (attempt > 0) {
-            scroller.scrollTop = Math.max(0, scroller.scrollTop - 24);
-            await new Promise(resolve => setTimeout(resolve, 40));
+            scroller.scrollTop = Math.max(0, scroller.scrollTop - 60);
+            await new Promise(resolve => setTimeout(resolve, 80));
             state.pending[0].scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
           }
           scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
         }
+        try { window.dispatchEvent(new Event('scroll')); } catch {}
       }
       attempt++;
       await new Promise(resolve => setTimeout(resolve, 150));

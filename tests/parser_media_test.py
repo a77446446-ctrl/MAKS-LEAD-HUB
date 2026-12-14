@@ -545,20 +545,67 @@ class PhotoTests(unittest.TestCase):
                 on=lambda *args: None,
                 evaluate=lambda script, payload=None: [{
                     'urls': [],
-                    'error': 'Фотографии MAX не загрузились после прокрутки за отведённое время (div.image-placeholder 380x240; imgs=0; bg=none)',
+                    'error': 'Фотографии MAX не загрузились после прокрутки за отведённое время (div.image-placeholder 380x240; imgs=0; sib=0; can=0; ch=0; bg=none)',
                 }],
             )
             collector = MessagePhotos(fake_page)
             collector._failed(SimpleNamespace(resource_type='image', failure='net::ERR_TIMED_OUT'))
+            collector._failed(SimpleNamespace(resource_type='fetch', url='https://cdn.mycdn.me/i?r=123', failure='net::ERR_CONNECTION_RESET'))
             collector._finished(SimpleNamespace(
                 resource_type='image',
+                url='https://cdn.example.com/blocked.jpg',
                 response=lambda: SimpleNamespace(status=403, url='https://cdn.example.com/blocked.jpg', headers={}),
+            ))
+            collector._finished(SimpleNamespace(
+                resource_type='fetch',
+                url='https://i.oneme.ru/photo',
+                response=lambda: SimpleNamespace(status=502, url='https://i.oneme.ru/photo', headers={}),
             ))
             messages = [{'text': 'Требуется мастер', 'domIndex': '1'}]
             collector.enrich(messages)
             err = messages[0].get('photoError', '')
             self.assertIn('после прокрутки', err)
-            self.assertIn('сеть: net::ERR_TIMED_OUT, HTTP 403', err)
+            self.assertIn('сеть: net::ERR_TIMED_OUT, fetch:net::ERR_CONNECTION_RESET, HTTP 403, fetch:HTTP 502', err)
+
+    def test_large_data_image_inside_placeholder_captured_while_pending_diag_reports_siblings(self):
+        import base64
+        def chunk(kind, value):
+            return struct.pack('!I', len(value)) + kind + value + struct.pack('!I', zlib.crc32(kind + value))
+        w, h = 240, 160
+        rows = b''.join(b'\x00' + os.urandom(w * 3) for _ in range(h))
+        big_png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('!2I5B', w, h, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b'')
+        big_data_url = 'data:image/png;base64,' + base64.b64encode(big_png).decode('ascii')
+        self.assertGreater(len(big_data_url), 2048)
+        with tempfile.TemporaryDirectory(prefix='smart-leads-bigdata-') as root, patch.dict(os.environ, {'PARSER_CAPTURE_PHOTOS': '1', 'LEAD_MEDIA_DIR': root}):
+            with self._page(viewport={'width': 1100, 'height': 600}) as page:
+                collector = MessagePhotos(page)
+                html = f'''<style>
+                  .history .messageWrapper {{ margin-left: 300px; width: 420px; }}
+                  .media .slot {{ position: relative; width: 240px; height: 160px; }}
+                  .media .image-placeholder {{ width: 240px; height: 160px; }}
+                  .media img {{ width: 240px; height: 160px; display: block; }}
+                </style>
+                <div class="history">
+                  <div data-index="1"><div class="messageWrapper"><div class="bubbleContent">
+                    <div class="media"><div class="slot"><div class="image-placeholder"><img src="{big_data_url}"></div></div></div>
+                    <div class="text">Пост с крупным встроенным фото</div>
+                  </div></div></div>
+                  <div data-index="2"><div class="messageWrapper"><div class="bubbleContent">
+                    <div class="media"><div class="slot"><div class="image-placeholder"><canvas width="240" height="160"></canvas></div></div></div>
+                    <div class="text">Пост с пустой заглушкой</div>
+                  </div></div></div>
+                </div>'''
+                page.route('**/*', lambda route: route.fulfill(status=200, content_type='text/html; charset=utf-8', body=html))
+                page.goto('https://max.ru/bigdata-fixture', wait_until='networkidle')
+                messages = [
+                    {'text': 'Пост с крупным встроенным фото', 'domIndex': '1', 'engagement': {'body': 'Пост с крупным встроенным фото'}},
+                    {'text': 'Пост с пустой заглушкой', 'domIndex': '2', 'engagement': {'body': 'Пост с пустой заглушкой'}},
+                ]
+                collector.enrich(messages)
+                self.assertIsNone(messages[0].get('photoError'))
+                self.assertEqual(len(messages[0].get('photos', [])), 1)
+                self.assertIn('can=1', messages[1].get('photoError', ''))
+                self.assertIn('sib=0', messages[1].get('photoError', ''))
 
 
 if __name__ == "__main__":
