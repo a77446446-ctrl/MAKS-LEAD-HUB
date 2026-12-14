@@ -160,11 +160,11 @@ export async function getPositionApiBalance(apiKey: string): Promise<PositionApi
   return { quota, used, remaining };
 }
 
-export async function completeWithPositionApi(apiKey: string, model: string, messages: AiChatMessage[], timeoutMs = 20_000) {
+export async function completeWithPositionApi(apiKey: string, model: string, messages: AiChatMessage[], timeoutMs = 30_000) {
   const payload = await positionApiRequest('/v1/chat/completions', apiKey, {
     model,
     messages,
-    max_tokens: 512,
+    max_tokens: 1500,
     ...positionApiThinkingOption(model),
   }, timeoutMs);
 

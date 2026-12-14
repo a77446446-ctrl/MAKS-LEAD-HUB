@@ -634,7 +634,7 @@ async function runPlaywrightParse(chatUrl: string, account: ParserAccount): Prom
   return new Promise((resolve) => {
     const scriptPath = path.join(process.cwd(), 'scripts', 'parser_worker.py');
     const sessionId = account.sessionFile.replace(/\.json$/i, '');
-    const timeoutMs = positiveIntEnv('PARSER_WORKER_TIMEOUT_MS', 120_000, 30_000, 300_000);
+    const timeoutMs = positiveIntEnv('PARSER_WORKER_TIMEOUT_MS', 180_000, 30_000, 300_000);
     const outputLimit = 2 * 1024 * 1024;
     const progress = new ParserWorkerProgress<WorkerResult>(chatUrl);
     let stdout = '';

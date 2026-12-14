@@ -1,7 +1,7 @@
 // Дополняет уже найденный текст: не меняет селекторы и правила основного парсера.
 async (input) => {
   const messages = Array.isArray(input) ? input : input.messages;
-  const budgetMs = Array.isArray(input) ? 30000 : Math.max(0, Math.min(45000, input.budgetMs));
+  const budgetMs = Array.isArray(input) ? 30000 : Math.max(0, Math.min(90000, input.budgetMs));
   const textSelector = '[class*="MessageText"], [class*="messageText"], .text-content, [class*="text-content"]';
   const boundarySelector = '[data-mid], [role="article"], article, div[data-id], .MessageList .Message, .messageWrapper, [class*="messageItem"], [class*="MessageItem"], [class*="message-item"]';
   const candidateSelector = '[data-mid], [role="article"], article, div[data-id], .MessageList .Message, [class*="Message"], [class*="message"], ' + textSelector;
@@ -35,11 +35,22 @@ async (input) => {
     return isRemoteOrBlob(src) || (allowData && isDataImageUrl(src));
   };
   const siblingLoadedImage = (placeholder, container) => {
+    const phBox = placeholder.getBoundingClientRect();
     const tile = placeholder.closest('.tile, [class*="tile" i], [class*="item" i], [class*="photo" i]') || placeholder.parentElement;
-    if (!tile || tile === container || !container.contains(tile)) return null;
-    if (tile.querySelectorAll('.image-placeholder').length > 1) return null;
-    const siblingImg = Array.from(tile.querySelectorAll('img')).find(img => !placeholder.contains(img) && isLoadedImage(img, 120, 80, false));
-    return siblingImg || null;
+    if (tile && tile !== container && container.contains(tile) && tile.querySelectorAll('.image-placeholder').length <= 1) {
+      const siblingImg = Array.from(tile.querySelectorAll('img')).find(img => !placeholder.contains(img) && isLoadedImage(img, 100, 60, false));
+      if (siblingImg) return siblingImg;
+    }
+    const scope = container.querySelector('.media') || container;
+    const phArea = phBox.width * phBox.height;
+    if (phArea <= 0) return null;
+    return Array.from(scope.querySelectorAll('img')).find(img => {
+      if (placeholder.contains(img) || !isLoadedImage(img, 100, 60, false)) return false;
+      const box = img.getBoundingClientRect();
+      const ix = Math.max(0, Math.min(phBox.right, box.right) - Math.max(phBox.left, box.left));
+      const iy = Math.max(0, Math.min(phBox.bottom, box.bottom) - Math.max(phBox.top, box.top));
+      return (ix * iy) / phArea >= 0.5;
+    }) || null;
   };
   const isVideoNode = (node) => {
     if (!node || node.closest(baseExcluded)) return false;
@@ -55,15 +66,11 @@ async (input) => {
       if (node.closest(excluded) || isVideoNode(node)) continue;
       const box = node.getBoundingClientRect();
       const inMedia = Boolean(node.closest('.media'));
-      const minBoxW = inMedia ? 48 : 100;
+      const minBoxW = inMedia ? 72 : 100;
       const minBoxH = inMedia ? 48 : 60;
-      const unreadyMediaNode = inMedia && (
-        node.matches('.image-placeholder')
-        || (node.tagName === 'IMG' && (!node.complete || !node.naturalWidth))
-      ) && getComputedStyle(node).display !== 'none';
-      if (!unreadyMediaNode && (box.width < minBoxW || box.height < minBoxH)) continue;
-      const minNatW = 120;
-      const minNatH = 80;
+      if (box.width < minBoxW || box.height < minBoxH) continue;
+      const minNatW = 100;
+      const minNatH = 60;
 
       if (node.matches('.image-placeholder') || node.tagName === 'IMG') {
         if (node.tagName === 'IMG' && node.closest('.image-placeholder')) continue;
@@ -356,20 +363,21 @@ async (input) => {
         state = locate(message);
       }
     }
-    const messageDeadline = Math.min(deadline, Date.now() + 4000);
+    const messageDeadline = Math.min(deadline, Date.now() + 7500);
     let attempt = 0;
     while (state.pending?.length && Date.now() < messageDeadline) {
       // Прокручиваем сразу все незагрузившиеся плитки, чтобы альбом грузился параллельно.
       for (const pendingNode of state.pending) {
         pendingNode.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
       }
-      if (attempt > 0 && attempt % 2 === 0) {
-        const scroller = document.querySelector('.history .scrollListScrollable');
-        if (scroller) {
+      const scroller = document.querySelector('.history .scrollListScrollable');
+      if (scroller) {
+        if (attempt > 0 && attempt % 2 === 0) {
           scroller.scrollTop = Math.max(0, scroller.scrollTop - 24);
           await new Promise(resolve => setTimeout(resolve, 40));
           state.pending[0].scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
         }
+        scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
       }
       attempt++;
       await new Promise(resolve => setTimeout(resolve, 100));
@@ -391,10 +399,15 @@ async (input) => {
       state = locate(message);
     }
     if (state.pending?.length) {
+      const pendingNode = state.pending[0];
+      const pBox = pendingNode.getBoundingClientRect();
+      const cls = String(pendingNode.className || '').trim().split(/\s+/).filter(Boolean).slice(0, 2).join('.');
+      const tag = String(pendingNode.tagName || 'node').toLowerCase() + (cls ? '.' + cls : '');
+      const diag = `${tag} ${Math.round(pBox.width)}x${Math.round(pBox.height)}`;
       // Частичный альбом не сохраняем: иначе позиции снимков перепутаются при повторном сборе.
       groups.push({ urls: [], error: Date.now() >= deadline
-        ? 'Достигнут лимит ожидания фотографий за проход; повторите сбор'
-        : 'Фотографии MAX не загрузились после прокрутки за отведённое время' });
+        ? `Достигнут лимит ожидания фотографий за проход (${diag}); повторите сбор`
+        : `Фотографии MAX не загрузились после прокрутки за отведённое время (${diag})` });
     } else if (state.error) {
       groups.push({ urls: [], error: state.error });
     } else if (!state.urls?.length && state.videoTarget) {

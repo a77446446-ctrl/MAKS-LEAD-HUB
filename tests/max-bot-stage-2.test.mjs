@@ -230,3 +230,18 @@ test('объявление до лимита MAX передаётся полно
   assert.doesNotMatch(payload.text, /Показан фрагмент/);
   assert.match(payload.text, /Доступ к контакту: бесплатно/);
 });
+
+test('тизер MAX не дублирует заголовок, когда текст начинается с него', async () => {
+  process.env.MAX_BOT_USERNAME = 'PoDelamBot';
+  const bot = await loadMaxBotModule();
+  const payload = bot.buildLeadTeaserMessage({
+    id: 'no-dup-title',
+    title: 'Дворник',
+    city: 'Москва',
+    price: 0,
+    category: { name: 'Подработка / Срочно', paymentMode: 'SINGLE' },
+    rawText: 'Дворник\nОт 80 000 ₽ на руки\n+7 999 123-45-67',
+  });
+  assert.equal(payload.text.match(/^Дворник$/gm)?.length, 1);
+  assert.match(payload.text, /Доступ к контакту: бесплатно · Контакт скрыт/);
+});

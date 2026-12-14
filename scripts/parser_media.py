@@ -225,7 +225,7 @@ class MessagePhotos:
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             usage = sum(file.stat().st_size for file in directory.iterdir() if file.is_file())
             total = 0
-            work_deadline = deadline(60)
+            work_deadline = deadline(90)
             if hasattr(self.page, "locator"):
                 try:
                     self.page.evaluate("""() => {

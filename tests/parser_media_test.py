@@ -471,6 +471,36 @@ class PhotoTests(unittest.TestCase):
                 self.assertIn('https://max.ru/redir.jpg', collector.responses)
                 self.assertIn('https://cdn.example.com/final.jpg', collector.responses)
 
+    def test_multi_photo_collage_overlapping_placeholders_do_not_stall(self):
+        png = fixture_png()
+        with tempfile.TemporaryDirectory(prefix='smart-leads-collage-') as root, patch.dict(os.environ, {'PARSER_CAPTURE_PHOTOS': '1', 'LEAD_MEDIA_DIR': root}):
+            with self._page(viewport={'width': 1100, 'height': 600}) as page:
+                collector = MessagePhotos(page)
+                html = '''<style>
+                  .history .messageWrapper { margin-left: 300px; width: 400px; }
+                  .media .photoGrid { display: grid; grid-template-columns: repeat(3, 120px); gap: 4px; }
+                  .media .slot { position: relative; width: 120px; height: 90px; }
+                  .media .image-placeholder, .media img { position: absolute; inset: 0; width: 120px; height: 90px; display: block; }
+                </style>
+                <div class="history"><div data-index="1"><div class="messageWrapper"><div class="bubbleContent">
+                  <div class="media"><div class="photoGrid">
+                    <div class="slot"><div class="image-placeholder"></div><img src="https://max.ru/c1.png"></div>
+                    <div class="slot"><div class="image-placeholder"></div><img src="https://max.ru/c2.png"></div>
+                    <div class="slot"><div class="image-placeholder"></div><img src="https://max.ru/c3.png"></div>
+                  </div></div>
+                  <div class="text">Оператор склада с коллажем фото</div>
+                </div></div></div></div>'''
+                page.route('**/*', lambda route: route.fulfill(
+                    status=200,
+                    content_type='image/png' if route.request.url.endswith('.png') else 'text/html; charset=utf-8',
+                    body=png if route.request.url.endswith('.png') else html,
+                ))
+                page.goto('https://max.ru/collage-fixture', wait_until='networkidle')
+                messages = [{'text': 'Оператор склада с коллажем фото', 'domIndex': '1', 'engagement': {'body': 'Оператор склада с коллажем фото'}}]
+                collector.enrich(messages)
+                self.assertIsNone(messages[0].get('photoError'))
+                self.assertEqual(len(messages[0].get('photos', [])), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

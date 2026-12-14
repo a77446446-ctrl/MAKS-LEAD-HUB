@@ -211,14 +211,14 @@ export function buildLeadTeaserMessage(lead: LeadMessageData): MaxMessagePayload
   
   const title = formatHiddenContacts(truncate(redactContactInfo(buildLeadTitle(cleanedText, lead.title), true), 180));
   const description = formatHiddenContacts(redactContactInfo(rawWithoutMaps, true));
-  
+  const firstDescLine = description.split(/\r?\n/)[0]?.replace(/^[\s\p{Extended_Pictographic}\uFE0F\u200D]+/u, '').trim() || '';
+  const hasSameLeadingTitle = Boolean(title && firstDescLine && firstDescLine.toLocaleLowerCase('ru-RU').startsWith(title.toLocaleLowerCase('ru-RU')));
+
   const text = composeLeadMessage([
-    title,
-    '',
+    ...(hasSameLeadingTitle ? [] : [title]),
     '🗂️ Категория: ' + redactContactInfo(lead.category.name),
     '📍 Город: ' + (lead.city?.toUpperCase() === 'НЕ УКАЗАН' ? 'в тексте объявления' : redactContactInfo(lead.city || '')),
-    'Доступ к контакту: ' + priceLabel(lead),
-    'Контакт скрыт до получения лида.',
+    '🔒 Доступ к контакту: ' + priceLabel(lead) + ' · Контакт скрыт до получения лида.',
   ], description);
 
   const buttons = [];
