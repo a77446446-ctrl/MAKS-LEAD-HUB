@@ -25,6 +25,7 @@ interface InitialState {
   hasToken: boolean;
   category: string;
   city: string;
+  allCities: boolean;
   source: 'db' | 'env' | 'none';
   cardsCount: number | null;
   error?: string;
@@ -39,9 +40,11 @@ function generateHexKey(): string {
 export function MasterSlotSettingsClient({
   initial,
   categories,
+  cities,
 }: {
   initial: InitialState;
   categories: CategoryOption[];
+  cities: string[];
 }) {
   const [enabled, setEnabled] = useState(initial.enabled);
   const [hasToken, setHasToken] = useState(initial.hasToken);
@@ -49,6 +52,7 @@ export function MasterSlotSettingsClient({
   const [showToken, setShowToken] = useState(false);
   const [category, setCategory] = useState(initial.category);
   const [city, setCity] = useState(initial.city);
+  const [allCities, setAllCities] = useState(initial.allCities || !initial.city);
   const [cardsCount, setCardsCount] = useState<number | null>(initial.cardsCount);
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -87,6 +91,7 @@ export function MasterSlotSettingsClient({
           clearToken: Boolean(options?.clearToken),
           category,
           city,
+          allCities,
         }),
       });
       const data = (await response.json()) as {
@@ -94,6 +99,7 @@ export function MasterSlotSettingsClient({
         hasToken?: boolean;
         category?: string;
         city?: string;
+        allCities?: boolean;
         cardsCount?: number | null;
         error?: string;
       };
@@ -104,6 +110,7 @@ export function MasterSlotSettingsClient({
       setHasToken(Boolean(data.hasToken));
       setCategory(data.category ?? category);
       setCity(data.city ?? city);
+      setAllCities(data.allCities ?? allCities);
       setCardsCount(typeof data.cardsCount === 'number' ? data.cardsCount : null);
       if (options?.clearToken) {
         setToken('');
@@ -143,6 +150,9 @@ export function MasterSlotSettingsClient({
           {enabled
             ? 'Выдача объявлений для MasterSlot сейчас включена.'
             : 'Выдача объявлений для MasterSlot сейчас выключена.'}
+        </p>
+        <p className="max-w-3xl text-xs leading-relaxed text-zinc-400">
+          «По Делам» передаёт подходящие объявления в MasterSlot. Эта настройка управляет только выдачей объявлений и не ограничивает регистрацию мастеров или их города в MasterSlot.
         </p>
       </header>
 
@@ -193,8 +203,8 @@ export function MasterSlotSettingsClient({
                 spellCheck={false}
                 placeholder={
                   hasToken
-                    ? 'Оставьте пустым, чтобы не менять текущий ключ'
-                    : 'Вставьте ключ из MasterSlot или нажмите «Сгенерировать»'
+                    ? 'Оставьте пустым, чтобы сохранить текущий ключ'
+                    : 'Сгенерируйте ключ здесь и задайте тот же в MasterSlot'
                 }
                 className="w-full rounded-xl border border-zinc-700 bg-zinc-950 py-2.5 pl-3.5 pr-10 font-mono text-xs text-white placeholder:font-sans placeholder:text-zinc-500 outline-none focus:border-accent"
               />
@@ -244,11 +254,14 @@ export function MasterSlotSettingsClient({
           </div>
 
           <p className="text-xs text-zinc-500">
-            Этот же ключ должен быть указан в настройках MasterSlot. После сохранения ключ скрывается в целях безопасности.
+            Используйте один общий ключ в обоих приложениях. Сгенерируйте его здесь, скопируйте до сохранения и вставьте в настройки MasterSlot. Не создавайте отдельный ключ в каждом приложении. После сохранения ключ скрывается.
+          </p>
+          <p className="text-xs text-amber-300">
+            Если MasterSlot сообщает HTTP 401 или «Источник отклонил запрос», ключи не совпадают. Сгенерируйте ключ здесь, скопируйте его до сохранения, затем сохраните и вставьте это же значение в MasterSlot.
           </p>
         </div>
 
-        {/* Категория и город */}
+        {/* Рубрики и города выдачи */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div className="space-y-2">
             <label htmlFor="ms-category" className="text-xs font-bold text-white">
@@ -261,6 +274,7 @@ export function MasterSlotSettingsClient({
               className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-accent"
             >
               <option value="">Выберите категорию…</option>
+              <option value="all">Все лиды — все активные рубрики</option>
               {categories.map((item) => (
                 <option key={item.slug} value={item.slug}>
                   {item.name} ({item.slug})
@@ -271,16 +285,25 @@ export function MasterSlotSettingsClient({
 
           <div className="space-y-2">
             <label htmlFor="ms-city" className="text-xs font-bold text-white">
-              Город
+              Город объявлений
             </label>
-            <input
+            <select
               id="ms-city"
-              type="text"
-              value={city}
-              onChange={(e) => setCity(e.target.value)}
-              placeholder="Например: Москва или Казань"
-              className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 outline-none focus:border-accent"
-            />
+              value={allCities ? '' : city}
+              onChange={(e) => {
+                const selectedCity = e.target.value;
+                setAllCities(selectedCity === '');
+                setCity(selectedCity);
+              }}
+              className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-accent"
+            >
+              <option value="">Все города</option>
+              {cities.length === 0 && <option value="__none__" disabled>Пока нет городов в свежих лидах</option>}
+              {cities.map((item) => <option key={item} value={item}>{item}</option>)}
+            </select>
+            <p className="text-xs text-zinc-500">
+              Список берётся из городов свежих лидов. Выбор ограничивает только объявления в ленте MasterSlot; «Все города» передаёт город, указанный в каждой карточке.
+            </p>
           </div>
         </div>
 
@@ -295,14 +318,16 @@ export function MasterSlotSettingsClient({
           <div className="space-y-0.5">
             <div className="text-sm font-bold text-white">Включить выдачу объявлений для MasterSlot</div>
             <p className="text-xs text-zinc-400">
-              Передаются только короткие заголовки свежих объявлений за последние 24 часа без контактов — контакты открываются только в «По делам».
+              Передаются подходящие объявления за последние 24 часа, не более 20 за запрос. Контакты не передаются: они открываются только в «По Делам». Публичный раздел на стороне MasterSlot включается отдельно.
             </p>
           </div>
         </label>
 
         {enabled && cardsCount !== null && (
           <div className="rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-3 text-xs text-zinc-300">
-            Сейчас к выдаче готово свежих карточек за 24 часа:{' '}
+            {cardsCount === 0
+              ? 'Подходящих карточек за последние 24 часа нет. Проверьте, что в выбранной рубрике и городе есть свежие объявления с доступным контактом.'
+              : 'Подходящих карточек за последние 24 часа:'}{' '}
             <span className="font-bold text-accent">{cardsCount}</span>
           </div>
         )}
@@ -341,15 +366,18 @@ export function MasterSlotSettingsClient({
         <h2 className="text-sm font-bold text-white">Короткая инструкция по подключению</h2>
         <ol className="list-decimal space-y-2 pl-5 text-xs leading-relaxed text-zinc-300">
           <li>
-            Вставьте сюда секретный ключ из настроек MasterSlot (или нажмите «Сгенерировать», скопируйте ключ и вставьте его в MasterSlot).
+            Нажмите «Сгенерировать» здесь, сразу скопируйте ключ и сохраните настройки. Вставьте это же значение в поле ключа MasterSlot. Ключ должен быть одинаковым в обоих приложениях.
           </li>
           <li>
-            Выберите нужную категорию, укажите город, поставьте галочку «Включить выдачу» и нажмите «Сохранить настройки».
+            Выберите «Все лиды» или одну рубрику, затем «Все города» или город из списка. Включите выдачу и сохраните настройки.
           </li>
           <li>
-            В админке MasterSlot укажите адрес вашего сайта «По делам» (например, https://podelam24.ru), сохраните и нажмите «Проверить заново» — в предпросмотре появятся карточки.
+            В MasterSlot укажите адрес «По Делам» (например, https://podelam24.ru), сохраните адрес и ключ, затем нажмите «Проверить заново». Переключатель публичного раздела MasterSlot включается отдельно.
           </li>
         </ol>
+        <div className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs leading-relaxed text-zinc-400">
+          HTTP 401 означает, что ключи отличаются. HTTP 404 означает, что выдача в «По Делам» выключена. Если подключение прошло, но карточек 0, проверьте фильтры и наличие подходящих лидов за последние сутки.
+        </div>
       </div>
     </section>
   );

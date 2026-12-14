@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { adminGuard } from '@/lib/auth/admin-guard';
-import { masterSlotCards } from '@/lib/masterslot-feed';
+import { masterSlotCards, masterSlotFeedCities } from '@/lib/masterslot-feed';
 import {
   getMasterSlotAdminState,
   MasterSlotConfigError,
   saveMasterSlotAdminConfig,
 } from '@/lib/masterslot-feed-config';
 import { prisma } from '@/lib/prisma';
+import { normalizeMasterSlotCategory } from '@/lib/masterslot-feed-policy';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -15,10 +16,10 @@ function json(data: object, status = 200) {
   return NextResponse.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
 }
 
-async function previewCount(category: string, city: string): Promise<number | null> {
-  if (!category || !city) return null;
+async function previewCount(category: string, city: string, allCities: boolean): Promise<number | null> {
+  if (!category || (!city && !allCities)) return null;
   try {
-    const cards = await masterSlotCards({ category, city });
+    const cards = await masterSlotCards({ category, city, allCities });
     return cards.length;
   } catch {
     return null;
@@ -30,16 +31,20 @@ export async function GET() {
   if (denied) return denied;
 
   try {
-    const [state, categories] = await Promise.all([
+    const [state, categories, cities] = await Promise.all([
       getMasterSlotAdminState(),
       prisma.category.findMany({
-        where: { active: true },
+        where: { active: true, slug: { not: 'global_pro' } },
         orderBy: { name: 'asc' },
         select: { name: true, slug: true },
       }),
+      masterSlotFeedCities(),
     ]);
-    const cardsCount = state.enabled ? await previewCount(state.category, state.city) : null;
-    return json({ ...state, categories, cardsCount });
+    const citiesWithSavedValue = state.city && !cities.some(city => city.toLocaleLowerCase('ru-RU') === state.city.toLocaleLowerCase('ru-RU'))
+      ? [...cities, state.city].sort((left, right) => left.localeCompare(right, 'ru-RU'))
+      : cities;
+    const cardsCount = state.enabled ? await previewCount(state.category, state.city, state.allCities) : null;
+    return json({ ...state, categories, cities: citiesWithSavedValue, cardsCount });
   } catch {
     return json({ error: 'Не удалось загрузить настройки интеграции с MasterSlot.' }, 500);
   }
@@ -61,13 +66,15 @@ export async function POST(request: NextRequest) {
   try {
     const category = typeof body.category === 'string' ? body.category.trim() : '';
     const city = typeof body.city === 'string' ? body.city.trim() : '';
+    const allCities = body.allCities === true;
     const enabled = Boolean(body.enabled);
     const clearToken = Boolean(body.clearToken);
     const token = typeof body.token === 'string' ? body.token : undefined;
 
-    if (enabled && category) {
+    const normalizedCategory = normalizeMasterSlotCategory(category);
+    if (enabled && normalizedCategory && normalizedCategory !== 'all') {
       const exists = await prisma.category.findFirst({
-        where: { slug: category, active: true },
+        where: { slug: normalizedCategory, active: true },
         select: { slug: true },
       });
       if (!exists) {
@@ -75,8 +82,8 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const state = await saveMasterSlotAdminConfig({ enabled, token, clearToken, category, city });
-    const cardsCount = state.enabled ? await previewCount(state.category, state.city) : null;
+    const state = await saveMasterSlotAdminConfig({ enabled, token, clearToken, category: normalizedCategory, city, allCities });
+    const cardsCount = state.enabled ? await previewCount(state.category, state.city, state.allCities) : null;
     return json({ ...state, cardsCount });
   } catch (error) {
     if (error instanceof MasterSlotConfigError) {

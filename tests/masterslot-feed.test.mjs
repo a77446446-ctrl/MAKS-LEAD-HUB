@@ -34,21 +34,35 @@ test('Выдача MasterSlot проверяет ключ и возвращае�
       },
     },
     lead: {
+      async groupBy(query) {
+        assert.deepEqual(query.by, ['city']);
+        assert.equal(query.where.status, 'NEW');
+        assert.equal(query.where.category.active, true);
+        assert.equal(query.orderBy.city, 'asc');
+        return [{ city: 'Казань' }, { city: 'Москва' }, { city: 'москва' }, { city: 'Не указан' }];
+      },
       async findMany(query) {
         queries += 1;
         const { gte, lte } = query.where.createdAt;
         assert.equal(lte.getTime() - gte.getTime(), 24 * 60 * 60 * 1000);
-        assert.deepEqual(query.where, {
-          category: { slug: 'electrician', active: true },
-          city: { equals: 'Казань', mode: 'insensitive' },
-          status: 'NEW', deletedAt: null, duplicateOfId: null, moderationReason: null,
-          createdAt: { gte, lte },
-        });
+        assert.equal(query.where.status, 'NEW');
+        assert.equal(query.where.deletedAt, null);
+        assert.equal(query.where.duplicateOfId, null);
+        assert.equal(query.where.moderationReason, null);
+        assert.deepEqual(query.where.createdAt, { gte, lte });
+        if (query.where.category.slug === 'electrician') {
+          assert.deepEqual(query.where.category, { slug: 'electrician', active: true });
+          assert.deepEqual(query.where.city, { equals: 'Казань', mode: 'insensitive' });
+        } else {
+          assert.deepEqual(query.where.category, { active: true, slug: { not: 'global_pro' } });
+          if (query.where.city) assert.deepEqual(query.where.city, { equals: 'Москва', mode: 'insensitive' });
+          else assert.equal(Object.hasOwn(query.where, 'city'), false);
+        }
         assert.equal(query.take, 60);
         if (databaseError) throw new Error('Временный сбой');
         return active ? [{
-          id, title, rawText: 'Детали: telegram.me/employer',
-          phone: '+79876543210', allowContactless: false, createdAt, category: { name: 'Электрика' },
+          id, title, rawText: 'Детали: telegram.me/employer', city: query.where.city?.equals ?? 'Казань',
+          phone: '+79876543210', allowContactless: false, createdAt, category: { name: 'Электрика', slug: 'electrician' },
         }] : [];
       },
     },
@@ -78,14 +92,28 @@ test('Выдача MasterSlot проверяет ключ и возвращае�
 
   Object.assign(process.env, values);
   try {
+    process.env.MASTERSLOT_FEED_CATEGORY = 'global_pro';
+    process.env.MASTERSLOT_FEED_CITY = '*';
+    assert.deepEqual(policy.masterSlotFeedSettings(), {
+      category: 'all', city: '', allCities: true, token: values.MASTERSLOT_FEED_TOKEN,
+    });
+    process.env.MASTERSLOT_FEED_CATEGORY = values.MASTERSLOT_FEED_CATEGORY;
+    process.env.MASTERSLOT_FEED_CITY = values.MASTERSLOT_FEED_CITY;
+
     assert.equal((await GET(request())).status, 401);
     assert.equal((await GET(request('a'.repeat(64)))).status, 401);
     assert.equal(queries, 0);
     const token = values.MASTERSLOT_FEED_TOKEN;
+    const unauthorized = await GET(request('a'.repeat(64)));
+    assert.equal(unauthorized.status, 401);
+    assert.match((await unauthorized.json()).error, /один и тот же 64-символьный ключ/u);
     const response = await GET(request(token));
     assert.equal(response.headers.get('cache-control'), 'private, no-store');
     const card = { id, title, city: 'Казань', category: 'Электрика', createdAt: createdAt.toISOString() };
     assert.deepEqual(await response.json(), { version: 1, cards: [card] });
+    assert.deepEqual(await (await GET(request(token.toUpperCase()))).json(), { version: 1, cards: [card] });
+    assert.deepEqual(await feed.masterSlotCards({ category: 'all', city: '', allCities: true }), [card]);
+    assert.deepEqual(await feed.masterSlotFeedCities(), ['Казань', 'Москва', 'Не указан']);
     title = 'Нужен электрик';
     assert.deepEqual(await (await GET(request(token))).json(), { version: 1, cards: [{ ...card, title }] });
     for (const unsafe of ['Пишите @контакт', 'Работа 89765432100', 'Адрес пример.рф', 'Работа\\nПишите', 'Новость https://example.ru']) {
@@ -114,6 +142,7 @@ test('Выдача MasterSlot проверяет ключ и возвращае�
     });
     assert.equal(savedState.enabled, true);
     assert.equal(savedState.hasToken, true);
+    assert.equal(savedState.allCities, false);
     assert.equal((await GET(request(token))).status, 401);
     assert.deepEqual(await (await GET(request(dbToken))).json(), { version: 1, cards: [card] });
 
@@ -124,6 +153,34 @@ test('Выдача MasterSlot проверяет ключ и возвращае�
       city: 'Казань',
     });
     assert.equal((await GET(request(dbToken))).status, 404);
+
+    const allState = await config.saveMasterSlotAdminConfig({
+      enabled: true,
+      token: dbToken,
+      category: 'global_pro',
+      city: '',
+      allCities: true,
+    });
+    assert.equal(allState.category, 'all');
+    assert.equal(allState.city, '');
+    assert.equal(allState.allCities, true);
+    assert.deepEqual(await (await GET(request(dbToken))).json(), { version: 1, cards: [card] });
+
+    const legacyValue = config.encryptMasterSlotConfig({
+      enabled: true,
+      token: dbToken,
+      category: 'global_pro',
+      city: 'Москва',
+    });
+    storedSettings.set(secretMask.MASTERSLOT_FEED_SETTING_KEY, legacyValue);
+    const migratedState = await config.getMasterSlotAdminState();
+    assert.equal(migratedState.category, 'all');
+    assert.equal(migratedState.city, 'Москва');
+    assert.equal(migratedState.allCities, false);
+    assert.deepEqual(await (await GET(request(dbToken))).json(), {
+      version: 1,
+      cards: [{ ...card, city: 'Москва' }],
+    });
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];

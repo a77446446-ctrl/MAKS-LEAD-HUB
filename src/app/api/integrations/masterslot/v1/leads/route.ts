@@ -17,7 +17,9 @@ export async function GET(request: Request) {
   }
   if (!settings) return NextResponse.json({ error: 'Выдача выключена' }, { headers, status: 404 });
   if (!validMasterSlotKey(request.headers.get('authorization'), settings.token)) {
-    return NextResponse.json({ error: 'Требуется ключ интеграции' }, { headers, status: 401 });
+    return NextResponse.json({
+      error: 'Ключ не совпадает. Укажите один и тот же 64-символьный ключ в «По Делам» и MasterSlot.',
+    }, { headers, status: 401 });
   }
 
   try {

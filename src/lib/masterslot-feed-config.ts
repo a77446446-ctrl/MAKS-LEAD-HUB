@@ -5,6 +5,7 @@ import {
   isValidMasterSlotCategory,
   isValidMasterSlotKey,
   masterSlotFeedSettings,
+  normalizeMasterSlotCategory,
   safeFeedLabel,
 } from '@/lib/masterslot-feed-policy';
 import { prisma } from '@/lib/prisma';
@@ -17,6 +18,7 @@ export interface StoredMasterSlotConfig {
   token: string;
   category: string;
   city: string;
+  allCities?: boolean;
 }
 
 export interface MasterSlotAdminState {
@@ -24,6 +26,7 @@ export interface MasterSlotAdminState {
   hasToken: boolean;
   category: string;
   city: string;
+  allCities: boolean;
   source: 'db' | 'env' | 'none';
   error?: string;
 }
@@ -70,15 +73,18 @@ export function decryptMasterSlotConfig(value: string): StoredMasterSlotConfig {
   if (!parsed || typeof parsed !== 'object') {
     throw new Error('Некорректные настройки интеграции MasterSlot');
   }
+  const rawCity = typeof parsed.city === 'string' ? parsed.city.trim() : '';
+  const allCities = parsed.allCities === true || rawCity === '*';
   return {
     enabled: Boolean(parsed.enabled),
     token: typeof parsed.token === 'string' ? parsed.token.trim() : '',
-    category: typeof parsed.category === 'string' ? parsed.category.trim() : '',
-    city: typeof parsed.city === 'string' ? parsed.city.trim() : '',
+    category: typeof parsed.category === 'string' ? normalizeMasterSlotCategory(parsed.category) : '',
+    city: allCities ? '' : rawCity,
+    allCities,
   };
 }
 
-export async function loadMasterSlotFeedSettings(): Promise<{ category: string; city: string; token: string } | null> {
+export async function loadMasterSlotFeedSettings(): Promise<{ category: string; city: string; allCities: boolean; token: string } | null> {
   const row = await prisma.setting.findUnique({
     where: { key: MASTERSLOT_FEED_SETTING_KEY },
     select: { value: true },
@@ -88,11 +94,11 @@ export async function loadMasterSlotFeedSettings(): Promise<{ category: string; 
     try {
       const config = decryptMasterSlotConfig(row.value);
       if (!config.enabled) return null;
-      const city = safeFeedLabel(config.city);
-      if (!isValidMasterSlotKey(config.token) || !isValidMasterSlotCategory(config.category) || !city) {
+      const city = config.allCities ? '' : safeFeedLabel(config.city);
+      if (!isValidMasterSlotKey(config.token) || !isValidMasterSlotCategory(config.category) || (!config.allCities && !city)) {
         return null;
       }
-      return { category: config.category, city, token: config.token };
+      return { category: config.category, city: city ?? '', allCities: config.allCities === true, token: config.token };
     } catch {
       return null;
     }
@@ -115,6 +121,7 @@ export async function getMasterSlotAdminState(): Promise<MasterSlotAdminState> {
         hasToken: isValidMasterSlotKey(config.token),
         category: config.category,
         city: config.city,
+        allCities: config.allCities === true,
         source: 'db',
       };
     } catch {
@@ -123,6 +130,7 @@ export async function getMasterSlotAdminState(): Promise<MasterSlotAdminState> {
         hasToken: false,
         category: '',
         city: '',
+        allCities: false,
         source: 'db',
         error: 'Сохранённые настройки не удалось открыть. Введите ключ и сохраните заново.',
       };
@@ -136,6 +144,7 @@ export async function getMasterSlotAdminState(): Promise<MasterSlotAdminState> {
       hasToken: true,
       category: envSettings.category,
       city: envSettings.city,
+      allCities: envSettings.allCities,
       source: 'env',
     };
   }
@@ -143,8 +152,9 @@ export async function getMasterSlotAdminState(): Promise<MasterSlotAdminState> {
   return {
     enabled: false,
     hasToken: false,
-    category: '',
+    category: 'all',
     city: '',
+    allCities: true,
     source: 'none',
   };
 }
@@ -155,6 +165,7 @@ export async function saveMasterSlotAdminConfig(input: {
   clearToken?: boolean;
   category: string;
   city: string;
+  allCities: boolean;
 }): Promise<MasterSlotAdminState> {
   let existingToken = '';
   const row = await prisma.setting.findUnique({
@@ -182,14 +193,15 @@ export async function saveMasterSlotAdminConfig(input: {
     nextToken = rawToken.toLowerCase();
   }
 
-  const category = typeof input.category === 'string' ? input.category.trim() : '';
+  const category = typeof input.category === 'string' ? normalizeMasterSlotCategory(input.category) : '';
   if (category && !isValidMasterSlotCategory(category)) {
     throw new MasterSlotConfigError('Выберите корректную категорию.', 400);
   }
 
   const rawCity = typeof input.city === 'string' ? input.city.trim() : '';
-  const safeCity = rawCity ? safeFeedLabel(rawCity) : '';
-  if (rawCity && !safeCity) {
+  const allCities = Boolean(input.allCities);
+  const safeCity = allCities ? '' : rawCity ? safeFeedLabel(rawCity) : '';
+  if (!allCities && rawCity && !safeCity) {
     throw new MasterSlotConfigError('Укажите корректное название города на русском языке.', 400);
   }
 
@@ -201,8 +213,8 @@ export async function saveMasterSlotAdminConfig(input: {
     if (!category) {
       throw new MasterSlotConfigError('Чтобы включить выдачу, выберите категорию.', 400);
     }
-    if (!safeCity) {
-      throw new MasterSlotConfigError('Чтобы включить выдачу, укажите город.', 400);
+    if (!allCities && !safeCity) {
+      throw new MasterSlotConfigError('Чтобы включить выдачу, выберите город или режим «Все города».', 400);
     }
   }
 
@@ -211,6 +223,7 @@ export async function saveMasterSlotAdminConfig(input: {
     token: nextToken,
     category,
     city: safeCity || '',
+    allCities,
   };
 
   const value = encryptMasterSlotConfig(stored);
@@ -225,6 +238,7 @@ export async function saveMasterSlotAdminConfig(input: {
     hasToken: isValidMasterSlotKey(stored.token),
     category: stored.category,
     city: stored.city,
+    allCities: stored.allCities === true,
     source: 'db',
   };
 }
