@@ -330,18 +330,19 @@ async (input) => {
   const groups = [];
   for (const message of messages) {
     let state = await revealMissingMessage(message, locate(message), deadline);
-    const messageDeadline = Math.min(deadline, Date.now() + 7000);
+    const messageDeadline = Math.min(deadline, Date.now() + 4000);
     let attempt = 0;
     while (state.pending?.length && Date.now() < messageDeadline) {
-      // Прокручиваем по очереди все незагрузившиеся плитки, чтобы сработал ленивый загрузчик MAX.
-      const pendingNode = state.pending[attempt % state.pending.length];
-      pendingNode.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      // Прокручиваем сразу все незагрузившиеся плитки, чтобы альбом грузился параллельно.
+      for (const pendingNode of state.pending) {
+        pendingNode.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      }
       if (attempt > 0 && attempt % 5 === 0) {
         const scroller = document.querySelector('.history .scrollListScrollable');
         if (scroller) {
           scroller.scrollTop = Math.max(0, scroller.scrollTop - 24);
           await new Promise(resolve => setTimeout(resolve, 40));
-          pendingNode.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+          state.pending[0].scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
         }
       }
       attempt++;

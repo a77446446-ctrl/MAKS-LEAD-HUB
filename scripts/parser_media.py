@@ -57,7 +57,7 @@ class MessagePhotos:
             if size > MAX_BYTES:
                 return
             self.responses[response.url] = response
-            while len(self.responses) > 256:
+            while len(self.responses) > 512:
                 del self.responses[next(iter(self.responses))]
         except Exception:
             pass
@@ -101,9 +101,9 @@ class MessagePhotos:
         if url.startswith("https://") and hasattr(self.page, "evaluate"):
             try:
                 encoded = self.page.evaluate("""async ({url, limit}) => {
-                  for (const credentials of ['omit', 'include']) {
+                  for (const [credentials, timeoutMs] of [['omit', 2000], ['include', 1500]]) {
                     const controller = new AbortController();
-                    const timer = setTimeout(() => controller.abort(), 3000);
+                    const timer = setTimeout(() => controller.abort(), timeoutMs);
                     try {
                       const response = await fetch(url, {credentials, signal: controller.signal});
                       if (!response.ok) continue;
@@ -129,17 +129,18 @@ class MessagePhotos:
                 try:
                     match_idx = self.page.evaluate("""(targetUrl) => {
                       const imgs = Array.from(document.querySelectorAll('img'));
-                      return imgs.findIndex(img => {
+                      const idx = imgs.findIndex(img => {
                         if (!img.complete || img.naturalWidth < 120 || img.naturalHeight < 80) return false;
                         if (img.currentSrc !== targetUrl && img.src !== targetUrl) return false;
                         const box = img.getBoundingClientRect();
                         return box.width >= 120 && box.height >= 80;
                       });
+                      if (idx >= 0) imgs[idx].scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+                      return idx;
                     }""", url)
                     if isinstance(match_idx, int) and match_idx >= 0:
                         img_loc = self.page.locator("img").nth(match_idx)
-                        img_loc.scroll_into_view_if_needed(timeout=1500)
-                        return img_loc.screenshot(type="jpeg", quality=92, timeout=2000, animations="disabled")
+                        return img_loc.screenshot(type="jpeg", quality=92, timeout=1500, animations="disabled")
                 except Exception:
                     pass
         return b""

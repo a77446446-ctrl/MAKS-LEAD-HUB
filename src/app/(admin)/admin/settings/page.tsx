@@ -66,7 +66,7 @@ interface MaksSession {
 
 const SESSION_STATUS_LABELS: Record<string, string> = {
   AUTHORIZING: 'ОЖИДАЕТ QR',
-  ACTIVE: 'ГОТОВ',
+  ACTIVE: 'АКТИВЕН',
   COOLDOWN: 'ПАУЗА',
   AUTH_REQUIRED: 'НУЖЕН ВХОД',
   PROXY_ERROR: 'ОШИБКА ПРОКСИ',

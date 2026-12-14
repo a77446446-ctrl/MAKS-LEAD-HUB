@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
+import { loadTs } from './helpers/load-ts.mjs';
 
 const root = new URL('../', import.meta.url);
 const read = (file) => readFile(new URL(file, root), 'utf8');
@@ -124,6 +125,7 @@ test('API аккаунтов не раскрывает пароль прокси
   ]);
   assert.match(sessions, /maskProxyUrl/);
   assert.match(sessions, /synchronizeParserSessionFiles/);
+  assert.match(sessions, /ensureParserSessionFile\(account\)/);
   assert.doesNotMatch(sessions, /exec\(|execAsync|proxyString:/);
   assert.match(qr, /encryptProxyUrl\(proxy\)/);
   assert.match(qr, /PARSER_PROXY_URL: proxy/);
@@ -137,6 +139,57 @@ test('пароль прокси не сохраняется в localStorage', as
   assert.doesNotMatch(settings, /localStorage\.setItem\('maks_proxy/);
   assert.doesNotMatch(settings, /setItem\('maks_proxyPass'/);
   assert.match(settings, /\/api\/admin\/auth\/proxy/);
+});
 
+test('GET /api/admin/auth/sessions восстанавливает сессию из БД и показывает ACTIVE после деплоя', async () => {
+  let ensureCalls = 0;
+  const route = loadTs('src/app/api/admin/auth/sessions/route.ts', {
+    'next/server': {
+      NextResponse: { json: (body, init) => Response.json(body, init) },
+    },
+    '@/lib/auth/admin-guard': { adminGuard: async () => null },
+    '@/lib/prisma': {
+      prisma: {
+        maksAccount: {
+          findMany: async () => [{
+            id: 'acc-1',
+            name: 'АККАУНТ 674E25FE',
+            sessionFile: 'acc-1.json',
+            proxyString: 'direct',
+            active: false,
+            status: 'AUTH_REQUIRED',
+            lastError: 'Файл сессии отсутствует',
+            lastUsed: null,
+            lastSuccessAt: null,
+            cooldownUntil: null,
+            consecutiveFailures: 0,
+            totalRuns: 5,
+            totalErrors: 1,
+          }],
+        },
+      },
+    },
+    '@/lib/parser-accounts': {
+      assertSessionId: (id) => id,
+      decryptProxyUrl: () => 'direct',
+      ensureParserSessionFile: async () => {
+        ensureCalls += 1;
+        return true;
+      },
+      maskProxyUrl: () => 'Прямое подключение',
+      safeParserError: (err) => String(err),
+      sessionFileExists: async () => false,
+      sessionFilePath: (id) => id,
+      synchronizeParserSessionFiles: async () => {},
+    },
+  });
 
+  const res = await route.GET(new Request('https://podelam.example/api/admin/auth/sessions'));
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(ensureCalls, 1);
+  assert.equal(body.sessions.length, 1);
+  assert.equal(body.sessions[0].active, true);
+  assert.equal(body.sessions[0].status, 'ACTIVE');
+  assert.equal(body.sessions[0].lastError, null);
 });

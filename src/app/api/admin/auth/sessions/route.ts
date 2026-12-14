@@ -5,6 +5,7 @@ import {
   decryptProxyUrl,
   ensureParserSessionFile,
   maskProxyUrl,
+  safeParserError,
   sessionFileExists,
   sessionFilePath,
   synchronizeParserSessionFiles,
@@ -19,15 +20,28 @@ export async function GET(req: NextRequest) {
   const denied = await adminGuard();
   if (denied) return denied;
   try {
-    if (req.nextUrl.searchParams.get('sync') === 'true') {
+    const syncParam = req.nextUrl?.searchParams.get('sync') ?? new URL(req.url).searchParams.get('sync');
+    if (syncParam === 'true') {
       await synchronizeParserSessionFiles();
     }
     const accounts = await prisma.maksAccount.findMany({ orderBy: { createdAt: 'desc' } });
     const sessions = await Promise.all(accounts.map(async (account) => {
       const sessionId = account.sessionFile.replace(/\.json$/i, '');
-      const hasSession = await sessionFileExists(sessionId);
+      // После перезапуска контейнера восстанавливаем файл из зашифрованной копии в БД.
+      let hasSession = false;
+      let restorationError: string | null = null;
+      try {
+        hasSession = await sessionFileExists(sessionId) || await ensureParserSessionFile(account);
+      } catch (error) {
+        restorationError = safeParserError(error);
+        console.error(`[SESSIONS] Не удалось восстановить аккаунт ${account.id}:`, restorationError);
+      }
 
-      let computedStatus = hasSession ? account.status : 'AUTH_REQUIRED';
+      const restoredStatus =
+        hasSession && account.status === 'AUTH_REQUIRED' && account.lastError?.includes('Файл сессии отсутствует')
+          ? 'ACTIVE'
+          : account.status;
+      let computedStatus = hasSession ? restoredStatus : 'AUTH_REQUIRED';
       if (computedStatus === 'ACTIVE' && account.cooldownUntil && new Date(account.cooldownUntil) > new Date()) {
         computedStatus = 'COOLDOWN';
       }
@@ -36,7 +50,7 @@ export async function GET(req: NextRequest) {
       return {
         id: account.id,
         name: account.name,
-        active: account.active && hasSession,
+        active: (account.active || restoredStatus === 'ACTIVE') && hasSession,
         status: computedStatus,
         lastUsed: account.lastUsed?.toISOString() || null,
         lastSuccessAt: account.lastSuccessAt?.toISOString() || null,
@@ -44,7 +58,7 @@ export async function GET(req: NextRequest) {
         consecutiveFailures: account.consecutiveFailures,
         totalRuns: account.totalRuns,
         totalErrors: account.totalErrors,
-        lastError: account.lastError,
+        lastError: restorationError || (restoredStatus === 'ACTIVE' && account.lastError?.includes('Файл сессии отсутствует') ? null : account.lastError),
         proxy,
       };
     }));
