@@ -382,6 +382,45 @@ class PhotoTests(unittest.TestCase):
                 self.assertEqual(len(messages[0]['photos']), 1)
                 self.assertEqual((Path(root) / 'staging' / messages[0]['photos'][0]['key']).read_bytes(), png)
 
+    def test_blur_data_image_placeholder_is_ignored_until_real_photo_loads(self):
+        png = fixture_png()
+        blur_data_url = 'data:image/jpeg;base64,' + ('AAAA' * 80)
+        with tempfile.TemporaryDirectory(prefix='smart-leads-blur-') as root, patch.dict(os.environ, {'PARSER_CAPTURE_PHOTOS': '1', 'LEAD_MEDIA_DIR': root}):
+            with self._page(viewport={'width': 1100, 'height': 600}) as page:
+                collector = MessagePhotos(page)
+                html = f'''<style>
+                  main {{ margin-left: 300px; width: 400px; padding-top: 1400px; padding-bottom: 1200px; }}
+                  .tile {{ width: 220px; height: 140px; }}
+                  .image-placeholder, img {{ display: block; width: 100%; height: 100%; }}
+                </style>
+                <main><div class="history"><div data-index="1"><div class="messageWrapper"><div class="bubbleContent">
+                  <div class="media"><div class="tile"><div class="image-placeholder" data-real="/real.png" style="background-image:url('{blur_data_url}')"></div></div></div>
+                  <div class="text">Доставка курьером</div>
+                </div></div></div></div></main>
+                <script>
+                  const observer = new IntersectionObserver(entries => {{
+                    for (const entry of entries) {{
+                      if (!entry.isIntersecting) continue;
+                      const img = document.createElement('img');
+                      img.src = entry.target.dataset.real;
+                      entry.target.append(img);
+                      observer.unobserve(entry.target);
+                    }}
+                  }});
+                  document.querySelectorAll('.image-placeholder').forEach(el => observer.observe(el));
+                </script>'''
+                page.route('**/*', lambda route: route.fulfill(
+                    status=200,
+                    content_type='image/png' if route.request.url.endswith('/real.png') else 'text/html; charset=utf-8',
+                    body=png if route.request.url.endswith('/real.png') else html,
+                ))
+                page.goto('https://max.ru/blur-fixture', wait_until='networkidle')
+                messages = [{'text': 'Доставка курьером', 'domIndex': '1', 'engagement': {'body': 'Доставка курьером'}}]
+                collector.enrich(messages)
+                self.assertEqual(len(messages[0]['photos']), 1)
+                self.assertEqual(messages[0]['photos'][0]['mimeType'], 'image/png')
+                self.assertEqual((Path(root) / 'staging' / messages[0]['photos'][0]['key']).read_bytes(), png)
+
 
 if __name__ == "__main__":
     unittest.main()

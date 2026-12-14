@@ -35,6 +35,15 @@ export async function discardStagedPhotos(message: PhotoMessage) {
   }
 }
 
+async function existingMediaHasFile(id: string): Promise<boolean> {
+  try {
+    const stat = await lstat(mediaPath(id));
+    return stat.isFile() && stat.size > 0;
+  } catch {
+    return false;
+  }
+}
+
 export async function attachLeadPhotos(leadId: string, message: PhotoMessage) {
   const photos = (Array.isArray(message.photos) ? message.photos : []).slice(0, MAX_LEAD_PHOTOS);
   for (const [position, photo] of photos.entries()) {
@@ -50,13 +59,36 @@ export async function attachLeadPhotos(leadId: string, message: PhotoMessage) {
       bytes = await handle.readFile();
     } finally { await handle.close(); }
     if (!hasValidImageSignature(bytes, photo.mimeType)) continue;
+    const prior = await prisma.leadMedia.findUnique({
+      where: { leadId_position: { leadId, position } },
+      select: { id: true, ready: true, content: true },
+    });
+    if (prior?.ready && (prior.content?.length || await existingMediaHasFile(prior.id))) continue;
     // Резервирование размера и уникальной позиции происходит под одной блокировкой БД.
     const id = await prisma.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(72416321)`;
-      if (await tx.leadMedia.findUnique({ where: { leadId_position: { leadId, position } } })) return null;
+      const existing = await tx.leadMedia.findUnique({
+        where: { leadId_position: { leadId, position } },
+        select: { id: true, ready: true, bytes: true, content: true },
+      });
+      if (existing) {
+        if (existing.ready && (existing.content?.length || (prior?.id === existing.id && await existingMediaHasFile(existing.id)))) {
+          return null;
+        }
+        await tx.leadMedia.delete({ where: { id: existing.id } });
+      }
       const used = await tx.leadMedia.aggregate({ _sum: { bytes: true } });
       if ((used._sum.bytes || 0) + bytes.length > mediaLimitBytes()) throw new Error('Достигнут лимит хранилища фотографий');
-      const row = await tx.leadMedia.create({ data: { id: randomUUID(), leadId, position, mimeType: photo.mimeType, bytes: bytes.length } });
+      const row = await tx.leadMedia.create({
+        data: {
+          id: randomUUID(),
+          leadId,
+          position,
+          mimeType: photo.mimeType,
+          bytes: bytes.length,
+          content: new Uint8Array(bytes),
+        },
+      });
       return row.id;
     });
     if (!id) continue;
@@ -88,7 +120,9 @@ export async function attachLeadVideos(leadId: string, message: PhotoMessage) {
       if (await tx.leadMedia.findUnique({ where: { leadId_position: { leadId, position } } })) return null;
       const used = await tx.leadMedia.aggregate({ _sum: { bytes: true } });
       if ((used._sum.bytes || 0) + bytes.length > mediaLimitBytes()) throw new Error('Достигнут лимит хранилища медиа');
-      const row = await tx.leadMedia.create({ data: { id: randomUUID(), leadId, position, mimeType: 'video/mp4', bytes: bytes.length } });
+      const row = await tx.leadMedia.create({
+        data: { id: randomUUID(), leadId, position, mimeType: 'video/mp4', bytes: bytes.length, content: new Uint8Array(bytes) },
+      });
       return row.id;
     });
     if (!id) continue;
@@ -102,7 +136,22 @@ export async function attachLeadVideos(leadId: string, message: PhotoMessage) {
 /** Запись об осиротевшем файле удаляем только после успешного unlink: ошибки можно повторять. */
 export async function cleanupLeadMedia(now = new Date()) {
   const stale = new Date(now.getTime() - 3600_000);
+  const archiveCutoff = new Date(now.getTime() - 2 * 3600_000);
   await prisma.leadMedia.updateMany({ where: { ready: false, createdAt: { lt: stale } }, data: { leadId: null } });
+  await prisma.leadMedia.updateMany({
+    where: {
+      leadId: { not: null },
+      lead: {
+        is: {
+          OR: [
+            { deletedAt: { lt: archiveCutoff }, purchases: { none: {} } },
+            { status: 'SPAM', createdAt: { lt: stale } },
+          ],
+        },
+      },
+    },
+    data: { leadId: null },
+  });
   const orphans = await prisma.leadMedia.findMany({ where: { leadId: null, OR: [{ ready: true }, { createdAt: { lt: stale } }] }, take: 600, orderBy: { createdAt: 'asc' } });
   let files = 0;
   for (const row of orphans) {

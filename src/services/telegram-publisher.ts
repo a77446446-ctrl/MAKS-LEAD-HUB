@@ -61,7 +61,7 @@ async function claimPublication() {
       select: {
         id: true, title: true, rawText: true, city: true,
         category: { select: { name: true } },
-        media: { where: readyPhoto, orderBy: { position: 'asc' }, take: MAX_LEAD_PHOTOS, select: { id: true, mimeType: true, bytes: true } },
+        media: { where: readyPhoto, orderBy: { position: 'asc' }, take: MAX_LEAD_PHOTOS, select: { id: true, mimeType: true, bytes: true, content: true } },
       },
     });
     if (!lead) return null;

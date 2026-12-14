@@ -330,6 +330,7 @@ model LeadMedia {
   position Int
   mimeType String
   bytes Int
+  content Bytes?
   ready Boolean @default(false)
   createdAt DateTime @default(now())
   @@unique([leadId, position])

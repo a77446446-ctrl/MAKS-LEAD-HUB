@@ -48,9 +48,15 @@ function formatLeadRelativeAge(value: unknown): string | null {
 function formatLeadCreatedAt(value: unknown): string {
   const date = new Date(String(value || ''));
   if (!Number.isFinite(date.getTime())) return 'Время не указано';
-  const time = date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-  const day = date.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' });
+  const time = date.toLocaleTimeString('ru-RU', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' });
+  const day = date.toLocaleDateString('ru-RU', { timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit' });
   return `${time}, ${day}`;
+}
+
+function formatLeadTimeOnly(value: unknown): string | null {
+  const date = new Date(String(value || ''));
+  if (!Number.isFinite(date.getTime())) return null;
+  return date.toLocaleTimeString('ru-RU', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' });
 }
 
 export const LeadCard = ({ lead, onBuy, isPurchased, highlighted, speechEnabled, speechEmphasized, monetizationEnabled = true }: LeadCardProps) => {
@@ -61,7 +67,10 @@ export const LeadCard = ({ lead, onBuy, isPurchased, highlighted, speechEnabled,
   // Mask contacts if it's not purchased yet, regardless of price
   const shouldMask = !isPurchased && !isInfo;
   const locationLabel = leadLocationLabel(lead.rawText, lead.city);
-  const relativeAge = formatLeadRelativeAge(lead.createdAt);
+  const publishedValue = lead.publishedAt || lead.sourceEngagement?.publishedAt;
+  const displayDate = publishedValue || lead.createdAt;
+  const relativeAge = formatLeadRelativeAge(displayDate);
+  const headerTime = formatLeadTimeOnly(displayDate);
 
   const renderTextWithLinks = (text: string, truncateAt?: number, markAddresses = true) => {
     if (!text) return null;
@@ -183,9 +192,9 @@ export const LeadCard = ({ lead, onBuy, isPurchased, highlighted, speechEnabled,
               </span>
             )}
           </div>
-          <div title="Добавлено в приложение" className="flex items-center text-[#666] text-[11px] font-medium gap-1 ml-2 shrink-0">
+          <div title={publishedValue ? 'Время публикации в MAX (МСК)' : 'Добавлено в приложение (МСК)'} className="flex items-center text-[#666] text-[11px] font-medium gap-1 ml-2 shrink-0">
             <Clock size={12} aria-hidden="true" />
-            {formatLeadCreatedAt(lead.createdAt)}
+            {formatLeadCreatedAt(displayDate)}
           </div>
         </div>
 
@@ -220,7 +229,7 @@ export const LeadCard = ({ lead, onBuy, isPurchased, highlighted, speechEnabled,
             emphasized={Boolean(speechEmphasized)}
           />
         </div>}
-        <LeadEngagement value={lead.sourceEngagement} />
+        <LeadEngagement value={lead.sourceEngagement} headerTime={headerTime} hasPublishedAt={Boolean(publishedValue)} />
       </div>
       
       {(locationLabel || (!isInfo && monetizationEnabled)) && (

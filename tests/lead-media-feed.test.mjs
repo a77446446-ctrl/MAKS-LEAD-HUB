@@ -360,3 +360,101 @@ test('карточка ставит фото под категорией, гру
   assert.match(html, /15 мин назад/);
   assert.doesNotMatch(html, /150 ₽/);
 });
+
+test('медиа отдаётся из резервной копии БД после пересоздания контейнера и читается для ботов', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'podelam-media-db-fallback-'));
+  const previous = process.env.LEAD_MEDIA_DIR;
+  process.env.LEAD_MEDIA_DIR = root;
+  const mediaId = randomUUID();
+  const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 9, 8, 7, 6]);
+  try {
+    const route = loadTs('src/app/api/lead-media/[id]/route.ts', {
+      'next/server': next,
+      '@/lib/auth/current-user': { AuthenticationError, requireCurrentUser: async () => ({ id: 'reader' }) },
+      '@/lib/prisma': {
+        prisma: {
+          leadMedia: {
+            findUnique: async () => ({
+              id: mediaId,
+              ready: true,
+              mimeType: 'image/jpeg',
+              bytes: jpegBytes.length,
+              content: jpegBytes,
+              lead: { deletedAt: null, moderationReason: null, status: 'NEW', purchases: [] },
+            }),
+          },
+        },
+      },
+      '@/lib/lead-media': leadMedia,
+      '@/lib/image-upload': imageUpload,
+    });
+
+    const response = await route.GET(
+      new Request('https://podelam.example/api/lead-media/x'),
+      { params: Promise.resolve({ id: mediaId }) },
+    );
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), jpegBytes);
+
+    const { readReadyLeadPhotos } = loadTs('src/lib/lead-photo-files.ts', {
+      './image-upload.ts': imageUpload,
+      './lead-media.ts': leadMedia,
+    });
+    const missingDiskId = randomUUID();
+    const readyPhotos = await readReadyLeadPhotos([
+      { id: missingDiskId, mimeType: 'image/jpeg', bytes: jpegBytes.length, content: jpegBytes },
+    ]);
+    assert.equal(readyPhotos.length, 1);
+    assert.deepEqual(Buffer.from(readyPhotos[0].bytes), jpegBytes);
+  } finally {
+    if (previous === undefined) delete process.env.LEAD_MEDIA_DIR;
+    else process.env.LEAD_MEDIA_DIR = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('шапка карточки показывает реальное время публикации MAX, а без даты подписывает время чата', () => {
+  const leadLocation = loadTs('src/lib/lead-location.ts', {});
+  const { LeadText, LeadIcon } = loadTs('src/components/ui/LeadText.tsx', {
+    '@/lib/lead-location': leadLocation,
+  });
+  const { LeadPhotos } = loadTs('src/components/cards/LeadPhotos.tsx', {});
+  const { LeadEngagement } = loadTs('src/components/cards/LeadEngagement.tsx', {
+    '@/lib/lead-engagement': loadTs('src/lib/lead-engagement.ts', { './lead-display.ts': loadTs('src/lib/lead-display.ts', {}) }),
+  });
+  const { LeadCard } = loadTs('src/components/cards/LeadCard.tsx', {
+    '@/components/cards/PublicationSpeechButton': { PublicationSpeechButton: () => null },
+    '@/components/cards/LeadPhotos': { LeadPhotos },
+    '@/components/cards/LeadEngagement': { LeadEngagement },
+    '@/components/ui/LeadText': { LeadText, LeadIcon },
+    '@/lib/lead-map-link': loadTs('src/lib/lead-map-link.ts', {}),
+    '@/lib/lead-location': leadLocation,
+  });
+
+  const withPublishedAt = renderToStaticMarkup(React.createElement(LeadCard, {
+    lead: {
+      id: 'lead-pub',
+      title: 'Курьер',
+      rawText: 'Доставка по городу',
+      createdAt: '2026-12-14T13:01:00.000Z',
+      publishedAt: '2026-12-13T15:59:00.000Z',
+      sourceEngagement: { show: true, body: '', views: '2,8K', time: '18:59', reactions: [] },
+      category: { slug: 'other', name: 'Другое' },
+    },
+  }));
+  assert.match(withPublishedAt, />18:59, 13\.12</);
+  assert.doesNotMatch(withPublishedAt, /в чате 18:59/);
+
+  const withoutPublishedAt = renderToStaticMarkup(React.createElement(LeadCard, {
+    lead: {
+      id: 'lead-old',
+      title: 'Курьер',
+      rawText: 'Доставка по городу',
+      createdAt: '2026-12-14T13:01:00.000Z',
+      sourceEngagement: { show: true, body: '', views: '2,8K', time: '18:59', reactions: [] },
+      category: { slug: 'other', name: 'Другое' },
+    },
+  }));
+  assert.match(withoutPublishedAt, />16:01, 14\.12</);
+  assert.match(withoutPublishedAt, /в чате 18:59/);
+});

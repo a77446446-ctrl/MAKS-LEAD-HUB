@@ -1257,18 +1257,24 @@ export default function SettingsPage() {
                   <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
                       <div className="relative shrink-0">
                         <div className={cn(
-                          "w-1.5 h-1.5 rounded-full border border-zinc-700",
-                          currentParsingChat === chat.url ? "bg-amber-500" : sessions.length > 0 ? "bg-green-500" : "bg-gray-400"
+                          "h-2 w-2 rounded-full",
+                          currentParsingChat === chat.url
+                            ? "bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.8)]"
+                            : sessions.length === 0
+                              ? "bg-zinc-600"
+                              : chat.parseAll
+                                ? "bg-green-400 shadow-[0_0_8px_rgba(74,222,128,0.8)]"
+                                : "bg-yellow-400 shadow-[0_0_8px_rgba(250,204,21,0.85)]"
                         )} />
-                        {currentParsingChat === chat.url && <div className="absolute inset-0 w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping border border-zinc-700" />}
+                        {currentParsingChat === chat.url && <div className="absolute inset-0 h-2 w-2 rounded-full bg-amber-400 animate-ping" />}
                       </div>
                       <span className={cn(
                         "min-w-0 flex-1 truncate text-[10px] font-bold uppercase tracking-tight text-white transition-colors hover:text-accent"
                       )}>
                         {chat.name}
                       </span>
-                      {chat.parseAll && <span className={cn("shrink-0 border px-1.5 py-0.5 text-[6px] font-bold uppercase rounded-md", sessions.length > 0 ? "border-green-800 bg-green-900/30 text-green-400" : "border-zinc-700 bg-zinc-800 text-zinc-500")}>ВСЁ</span>}
-                      {!chat.parseAll && <span className={cn("shrink-0 border px-1.5 py-0.5 text-[6px] font-bold uppercase rounded-md", sessions.length > 0 ? "border-yellow-800 bg-yellow-900/30 text-yellow-400" : "border-zinc-700 bg-zinc-800 text-zinc-500")}>ЦЕЛЕВЫЕ</span>}
+                      {chat.parseAll && <span className={cn("shrink-0 px-1 text-[7px] font-bold uppercase tracking-wider", sessions.length > 0 ? "text-green-400" : "text-zinc-500")}>ВСЁ</span>}
+                      {!chat.parseAll && <span className={cn("shrink-0 px-1 text-[7px] font-bold uppercase tracking-wider", sessions.length > 0 ? "text-yellow-300" : "text-zinc-500")}>ЦЕЛЕВЫЕ</span>}
                     </div>
                   <span className="block truncate text-[8px] font-bold uppercase tracking-[0.12em] text-zinc-500">{chat.url}</span>
                   {chat.lastParsedAt && (
@@ -1302,12 +1308,12 @@ export default function SettingsPage() {
 
           <div className="mb-4 space-y-1.5 ml-1 shrink-0">
             <div className="flex items-center gap-2">
-              <div className="w-2 h-2 rounded-full bg-green-500 border border-zinc-700 shrink-0"></div>
-              <span className="text-[9px] text-zinc-400 font-bold uppercase tracking-wider">— Зелёный («Всё»): парсятся абсолютно все сообщения</span>
+              <div className="h-2.5 w-2.5 rounded-full bg-green-400 shadow-[0_0_8px_rgba(74,222,128,0.75)] shrink-0"></div>
+              <span className="text-[9px] text-zinc-300 font-bold uppercase tracking-wider">— Зелёный («Всё»): парсятся абсолютно все сообщения</span>
             </div>
             <div className="flex items-center gap-2">
-              <div className="w-2 h-2 rounded-full bg-yellow-500 border border-zinc-700 shrink-0"></div>
-              <span className="text-[9px] text-zinc-400 font-bold uppercase tracking-wider">— Жёлтый («Целевые»): парсятся только подходящие под категории</span>
+              <div className="h-2.5 w-2.5 rounded-full bg-yellow-400 shadow-[0_0_8px_rgba(250,204,21,0.75)] shrink-0"></div>
+              <span className="text-[9px] text-zinc-300 font-bold uppercase tracking-wider">— Жёлтый («Целевые»): парсятся только подходящие под категории</span>
             </div>
           </div>
 
@@ -1317,14 +1323,17 @@ export default function SettingsPage() {
                 <ShieldCheck size={14} className="text-zinc-400" />
                 Антиспам / Стоп-слова
               </label>
-              <div className="flex flex-wrap items-center gap-1.5 text-[9px] font-bold uppercase tracking-wider">
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-yellow-800 bg-yellow-900/30 px-2 py-0.5 text-yellow-300">
-                  <span className="h-1.5 w-1.5 rounded-full bg-yellow-400" />
-                  Жёлтый: отсекает в спам
-                </span>
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-green-900 bg-green-950/60 px-2 py-0.5 text-green-400/90">
-                  <span className="h-1.5 w-1.5 rounded-full bg-green-500" />
-                  Зелёный: не ограничивает
+              <div className="flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-wider">
+                <span
+                  className={cn(
+                    "h-2 w-2 rounded-full shrink-0",
+                    targetedChatsEnabled
+                      ? "bg-yellow-400 shadow-[0_0_8px_rgba(250,204,21,0.8)]"
+                      : "bg-green-400 shadow-[0_0_8px_rgba(74,222,128,0.75)]"
+                  )}
+                />
+                <span className={targetedChatsEnabled ? "text-yellow-300" : "text-green-400"}>
+                  {targetedChatsEnabled ? 'Активен (жёлтый режим)' : 'Не ограничивает (режим «Всё»)'}
                 </span>
               </div>
             </div>

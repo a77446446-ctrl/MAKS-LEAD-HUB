@@ -235,7 +235,7 @@ export async function dispatchBotDeliveries(requestedLimit = 10): Promise<{
         lead: {
           include: {
             category: { select: { name: true, paymentMode: true, showcaseChatId: true, showcaseEnabled: true } },
-            media: { where: readyImageWhere, orderBy: { position: 'asc' }, take: 6, select: { id: true, mimeType: true, bytes: true } },
+            media: { where: readyImageWhere, orderBy: { position: 'asc' }, take: 6, select: { id: true, mimeType: true, bytes: true, content: true } },
           },
         },
       },

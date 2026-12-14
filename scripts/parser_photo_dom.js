@@ -11,29 +11,31 @@ async (input) => {
   const baseExcluded = '[class*="avatar" i], [class*="sticker" i], [class*="emoji" i], [class*="link-preview" i], [class*="linkPreview" i], [class*="urlPreview" i], button.reaction, .reactions';
   const videoSelector = '.video, video, [class*="videoPlayer" i], [class*="video-player" i], [class*="videoPreview" i], [class*="videoContainer" i], [class*="mediaVideo" i], [data-video]';
   const excluded = baseExcluded + ', ' + videoSelector;
-  const isImageSource = url => typeof url === 'string' && (
-    /^(https:\/\/|blob:)/.test(url)
-    || (/^data:image\/(?:jpeg|jpg|png|webp|gif);base64,/i.test(url) && url.length > 120)
-  );
+  const isRemoteOrBlob = url => typeof url === 'string' && /^(https:\/\/|blob:)/.test(url);
+  const isDataImageUrl = url => typeof url === 'string'
+    && /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,/i.test(url)
+    && url.length > 120;
   const extractUrlsFromStyle = (node) => {
     const found = [];
     const background = getComputedStyle(node).backgroundImage;
     for (const match of background.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/g)) {
       const url = match[1] ?? match[2] ?? match[3].trim();
-      if (isImageSource(url)) found.push(url);
+      // Миниатюрный data:image фон заглушки не является исходной фотографией.
+      if (isRemoteOrBlob(url)) found.push(url);
     }
     return found;
   };
-  const isLoadedImage = (img, minW, minH) => {
+  const isLoadedImage = (img, minW, minH, allowData = false) => {
     if (!img || !img.complete || !img.naturalWidth || !img.naturalHeight) return false;
     if (img.naturalWidth < minW || img.naturalHeight < minH) return false;
-    return isImageSource(img.currentSrc || img.src);
+    const src = img.currentSrc || img.src;
+    return isRemoteOrBlob(src) || (allowData && isDataImageUrl(src));
   };
   const siblingLoadedImage = (placeholder, container) => {
     const tile = placeholder.closest('.tile, [class*="tile" i], [class*="item" i], [class*="photo" i]') || placeholder.parentElement;
     if (!tile || tile === container || !container.contains(tile)) return null;
     if (tile.querySelectorAll('.image-placeholder').length > 1) return null;
-    const siblingImg = Array.from(tile.querySelectorAll('img')).find(img => !placeholder.contains(img) && isLoadedImage(img, 40, 40));
+    const siblingImg = Array.from(tile.querySelectorAll('img')).find(img => !placeholder.contains(img) && isLoadedImage(img, 120, 80, false));
     return siblingImg || null;
   };
   const isVideoNode = (node) => {
@@ -53,8 +55,8 @@ async (input) => {
       const minBoxW = inMedia ? 48 : 100;
       const minBoxH = inMedia ? 48 : 60;
       if (box.width < minBoxW || box.height < minBoxH) continue;
-      const minNatW = inMedia ? 40 : 80;
-      const minNatH = inMedia ? 40 : 60;
+      const minNatW = 120;
+      const minNatH = 80;
 
       if (node.matches('.image-placeholder') || node.tagName === 'IMG') {
         if (node.tagName === 'IMG' && node.closest('.image-placeholder')) continue;
@@ -63,9 +65,9 @@ async (input) => {
           if (siblingImg) continue;
           const img = node.querySelector('img');
           if (img) {
-            const url = isLoadedImage(img, minNatW, minNatH) ? (img.currentSrc || img.src) : null;
+            const url = isLoadedImage(img, minNatW, minNatH, false) ? (img.currentSrc || img.src) : null;
             // Иконка < 40px, полностью загруженная извне, не должна вечно блокировать альбом как pending.
-            if (!url && img.complete && img.naturalWidth > 0 && img.naturalWidth < 40 && img.naturalHeight < 40 && !isImageSource(img.currentSrc || img.src)) continue;
+            if (!url && img.complete && img.naturalWidth > 0 && img.naturalWidth < 40 && img.naturalHeight < 40 && !isRemoteOrBlob(img.currentSrc || img.src)) continue;
             entries.push({ target: node, url });
             continue;
           }
@@ -81,7 +83,7 @@ async (input) => {
         }
         const img = node;
         if (img.complete && img.naturalWidth > 0 && img.naturalWidth < 40 && img.naturalHeight < 40) continue;
-        const url = isLoadedImage(img, minNatW, minNatH) ? (img.currentSrc || img.src) : null;
+        const url = isLoadedImage(img, minNatW, minNatH, true) ? (img.currentSrc || img.src) : null;
         entries.push({ target: node, url });
       } else {
         for (const url of extractUrlsFromStyle(node)) {
@@ -108,17 +110,17 @@ async (input) => {
     const target = videos[0];
     const videoEl = target.tagName === 'VIDEO' ? target : target.querySelector('video');
     const poster = videoEl?.getAttribute('poster') || '';
-    if (isImageSource(poster)) return { found: true, urls: [poster], pending: [] };
+    if (isRemoteOrBlob(poster)) return { found: true, urls: [poster], pending: [] };
     for (const child of [target, ...Array.from(target.querySelectorAll('img, .image-placeholder, [style*="background-image"]'))]) {
       if (child.tagName === 'IMG') {
         const src = child.currentSrc || child.src;
-        if (isLoadedImage(child, 40, 40)) return { found: true, urls: [src], pending: [] };
+        if (isLoadedImage(child, 120, 80, false)) return { found: true, urls: [src], pending: [] };
         return { found: true, urls: [], pending: [], pendingVideo: target, videoTarget: target };
       }
       if (child.matches('.image-placeholder')) {
         const img = child.querySelector('img');
         const src = img && (img.currentSrc || img.src);
-        if (img && isLoadedImage(img, 40, 40)) return { found: true, urls: [src], pending: [] };
+        if (img && isLoadedImage(img, 120, 80, false)) return { found: true, urls: [src], pending: [] };
         const styleUrls = extractUrlsFromStyle(child);
         if (styleUrls.length) return { found: true, urls: [styleUrls[0]], pending: [] };
         return { found: true, urls: [], pending: [], pendingVideo: target, videoTarget: target };

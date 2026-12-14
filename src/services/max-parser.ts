@@ -353,15 +353,17 @@ async function enrichExistingLead(
     },
   }));
   if (!existing) return;
-  if (existing.category.showReactions && message.engagement) {
-    const next = normalizeEngagement({ ...Object(message.engagement), body: lookup.original }, true);
+  if (message.engagement) {
+    const next = normalizeEngagement({ ...Object(message.engagement), body: lookup.original }, Boolean(existing.category.showReactions));
     if (next) {
       const prevRaw = existing.sourceEngagement && typeof existing.sourceEngagement === 'object'
         ? { ...(existing.sourceEngagement as Record<string, unknown>), body: (existing.sourceEngagement as Record<string, unknown>).body || lookup.original }
         : existing.sourceEngagement;
-      const prev = normalizeEngagement(prevRaw, true);
+      const prev = normalizeEngagement(prevRaw, Boolean(existing.category.showReactions));
       const merged = { ...prev, ...next, body: '' };
-      if (!next.reactions.some(reaction => reaction.emoji || reaction.image) && prev?.reactions.length) {
+      if (!existing.category.showReactions) {
+        merged.reactions = [];
+      } else if (!next.reactions.some(reaction => reaction.emoji || reaction.image) && prev?.reactions.length) {
         merged.reactions = prev.reactions;
       }
       await withDbRetry(() => prisma.lead.update({
@@ -495,7 +497,7 @@ async function processMessage(
       return false;
     }
 
-    const engagement = category.showReactions && message.engagement && normalizeEngagement({ ...Object(message.engagement), body: original }, true);
+    const engagement = message.engagement && normalizeEngagement({ ...Object(message.engagement), body: original }, Boolean(category.showReactions));
     const lead = await withDbRetry(() => createLeadWithDeliveries({
       ...(engagement ? { sourceEngagement: { ...engagement, body: "" } } : {}),
       title: buildLeadTitle(stableText, processed?.title).slice(0, 200),

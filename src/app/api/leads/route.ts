@@ -87,19 +87,33 @@ export async function GET(request: Request) {
           || hasActionableLeadContact([lead.title, lead.rawText, lead.phone || ''].join('\n')))
         ).slice(0, take);
 
-    return NextResponse.json(visibleLeads.map(({ purchases, media, ...lead }) => {
+    const withDates = visibleLeads.map((lead) => {
+      const rowEngagement = lead.sourceEngagement as { publishedAt?: unknown } | null;
+      const publishedAt = typeof rowEngagement?.publishedAt === 'string' && Number.isFinite(Date.parse(rowEngagement.publishedAt))
+        ? rowEngagement.publishedAt
+        : null;
+      return { lead, publishedAt, sortMs: publishedAt ? Date.parse(publishedAt) : lead.createdAt.getTime() };
+    });
+    if (!owned) {
+      withDates.sort((a, b) => b.sortMs - a.sortMs);
+    }
+
+    return NextResponse.json(withDates.map(({ lead: { purchases, media, ...lead }, publishedAt }) => {
       const title = buildLeadTitle(lead.rawText, lead.title);
       const cleanedText = cleanLeadText(lead.rawText);
+      const sourceEngagement = lead.category.showReactions ? lead.sourceEngagement : null;
       return owned ? {
         ...lead,
-        sourceEngagement: lead.category.showReactions ? lead.sourceEngagement : null,
+        publishedAt,
+        sourceEngagement,
         title,
         rawText: cleanedText,
         isPurchased: true,
         media: purchases?.length ? media : [],
       } : {
         ...lead,
-        sourceEngagement: lead.category.showReactions ? lead.sourceEngagement : null,
+        publishedAt,
+        sourceEngagement,
         title: redactContactInfo(title, true),
         rawText: redactContactInfo(cleanedText, true),
         phone: null,

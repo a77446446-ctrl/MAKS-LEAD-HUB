@@ -101,20 +101,23 @@ class MessagePhotos:
         if url.startswith("https://") and hasattr(self.page, "evaluate"):
             try:
                 encoded = self.page.evaluate("""async ({url, limit}) => {
-                  const controller = new AbortController();
-                  const timer = setTimeout(() => controller.abort(), 3000);
-                  try {
-                    const response = await fetch(url, {credentials: 'include', signal: controller.signal});
-                    if (!response.ok) return null;
-                    const blob = await response.blob();
-                    if (blob.size > limit) return null;
-                    return await new Promise(resolve => {
-                      const reader = new FileReader();
-                      reader.onload = () => resolve(String(reader.result).split(',')[1]);
-                      reader.onerror = () => resolve(null);
-                      reader.readAsDataURL(blob);
-                    });
-                  } catch { return null; } finally { clearTimeout(timer); }
+                  for (const credentials of ['omit', 'include']) {
+                    const controller = new AbortController();
+                    const timer = setTimeout(() => controller.abort(), 3000);
+                    try {
+                      const response = await fetch(url, {credentials, signal: controller.signal});
+                      if (!response.ok) continue;
+                      const blob = await response.blob();
+                      if (blob.size > limit) return null;
+                      return await new Promise(resolve => {
+                        const reader = new FileReader();
+                        reader.onload = () => resolve(String(reader.result).split(',')[1]);
+                        reader.onerror = () => resolve(null);
+                        reader.readAsDataURL(blob);
+                      });
+                    } catch { continue; } finally { clearTimeout(timer); }
+                  }
+                  return null;
                 }""", {"url": url, "limit": MAX_BYTES})
                 if encoded:
                     data = base64.b64decode(encoded, validate=True)
@@ -126,7 +129,12 @@ class MessagePhotos:
                 try:
                     match_idx = self.page.evaluate("""(targetUrl) => {
                       const imgs = Array.from(document.querySelectorAll('img'));
-                      return imgs.findIndex(img => img.complete && img.naturalWidth >= 40 && img.naturalHeight >= 40 && (img.currentSrc === targetUrl || img.src === targetUrl));
+                      return imgs.findIndex(img => {
+                        if (!img.complete || img.naturalWidth < 120 || img.naturalHeight < 80) return false;
+                        if (img.currentSrc !== targetUrl && img.src !== targetUrl) return false;
+                        const box = img.getBoundingClientRect();
+                        return box.width >= 120 && box.height >= 80;
+                      });
                     }""", url)
                     if isinstance(match_idx, int) and match_idx >= 0:
                         img_loc = self.page.locator("img").nth(match_idx)
