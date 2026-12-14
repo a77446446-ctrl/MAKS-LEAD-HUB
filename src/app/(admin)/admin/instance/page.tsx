@@ -194,7 +194,7 @@ export default function InstancePage() {
             <p className="mt-1 text-xs text-zinc-400">{inactive ? 'Поле доступно для ИП и организаций.' : field.hint}</p>
             <div className="mt-2 flex flex-wrap gap-2">
               {control}
-              <button type="button" disabled={inactive || fieldBusy || !snapshot[field.key] || !hasChanges} onClick={() => save(field.key)} className="rounded-lg bg-accent px-4 py-2 font-bold text-black disabled:opacity-40">Сохранить</button>
+              <button type="button" disabled={inactive || fieldBusy || !snapshot[field.key] || !hasChanges} onClick={() => save(field.key)} className="rounded-lg bg-accent px-4 py-2 font-bold text-black disabled:cursor-not-allowed disabled:opacity-40">{busy === field.key ? 'Сохраняем…' : !hasChanges && feedback?.ok ? 'Сохранено' : 'Сохранить'}</button>
               {field.secret && snapshot[field.key]?.configured && <button type="button" disabled={fieldBusy} onClick={() => save(field.key, true)} className="rounded-lg border border-zinc-600 px-3 py-2 text-sm">Удалить</button>}
             </div>
             {feedback && <p role={feedback.ok ? 'status' : 'alert'} className={feedback.ok ? 'mt-2 text-sm text-green-300' : 'mt-2 text-sm text-red-300'}>{feedback.message}</p>}

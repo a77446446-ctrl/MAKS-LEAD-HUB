@@ -112,8 +112,8 @@ export function MessengerPublicationRouting({ credentialsReady, disabled }: {
       <p className={hint}>{draft.enabled && !credentialsReady
         ? 'Сначала подключите бота и укажите канал.' : 'После сохранения отправляются только новые публикации.'}</p>
       <button type="button" onClick={save} disabled={!dirty || (draft.enabled && !credentialsReady)}
-        className="rounded-lg bg-accent px-4 py-2 text-sm font-bold text-black disabled:opacity-40">
-        {saving ? 'Сохраняем…' : 'Сохранить публикацию'}
+        className="rounded-lg bg-accent px-4 py-2 text-sm font-bold text-black disabled:cursor-not-allowed disabled:opacity-40">
+        {saving ? 'Сохраняем…' : !dirty && feedback?.ok ? 'Сохранено' : 'Сохранить публикацию'}
       </button>
     </fieldset>
     {feedbackMessage}

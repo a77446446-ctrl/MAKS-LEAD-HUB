@@ -1,4 +1,5 @@
 """Проверка фотографий в изолированном браузере без входа в MAX и без внешней сети."""
+from contextlib import contextmanager
 import os
 import sys
 import tempfile
@@ -21,44 +22,61 @@ def fixture_png():
 
 
 class PhotoTests(unittest.TestCase):
-    def test_lazy_max_album_loads_after_scroll_and_incomplete_album_is_not_saved(self):
+    @classmethod
+    def setUpClass(cls):
         from playwright.sync_api import sync_playwright
+        cls._playwright_cm = sync_playwright()
+        cls._playwright = cls._playwright_cm.__enter__()
+        cls._browser = cls._playwright.chromium.launch(headless=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            cls._browser.close()
+        finally:
+            cls._playwright_cm.__exit__(None, None, None)
+
+    @contextmanager
+    def _page(self, **context_kwargs):
+        context = self._browser.new_context(**context_kwargs)
+        page = context.new_page()
+        try:
+            yield page
+        finally:
+            context.close()
+
+    def test_lazy_max_album_loads_after_scroll_and_incomplete_album_is_not_saved(self):
         html = Path(__file__).with_name('fixtures').joinpath('max-lazy-photos.html').read_text(encoding='utf-8')
         png = fixture_png()
         with tempfile.TemporaryDirectory(prefix='smart-leads-photos-') as root, patch.dict(os.environ, {'PARSER_CAPTURE_PHOTOS': '1', 'LEAD_MEDIA_DIR': root}):
-            with sync_playwright() as playwright:
-                browser = playwright.chromium.launch(headless=True)
-                for failed in (False, True):
-                    with self.subTest(failed=failed):
-                        page = browser.new_page(viewport={'width': 1100, 'height': 600})
-                        collector = MessagePhotos(page)
-                        def respond(route):
-                            if failed and route.request.url.endswith('/2.png'):
-                                route.abort()
-                            elif route.request.url.endswith('.png'):
-                                route.fulfill(status=200, content_type='image/png', body=png)
-                            else:
-                                route.fulfill(status=200, content_type='text/html; charset=utf-8', body=html)
-                        page.route('**/*', respond)
-                        page.goto('https://max.ru/fixture', wait_until='networkidle')
-                        self.assertEqual(page.locator('.media img').count(), 0)
-                        messages = page.locator('.messageWrapper').evaluate_all('(nodes) => nodes.map(node => ({text:node.innerText.trim()}))')
-                        original = [message['text'] for message in messages]
-                        collector.enrich(messages)
-                        self.assertEqual([message['text'] for message in messages], original)
-                        self.assertNotIn('photos', messages[1])
-                        if failed:
-                            self.assertNotIn('photos', messages[0])
-                            self.assertIn('после прокрутки', messages[0]['photoError'])
-                            self.assertEqual(messages[0]['photoReport']['saved'], 0)
-                            self.assertEqual(messages[0]['photoReport']['errors'], 1)
+            for failed in (False, True):
+                with self.subTest(failed=failed), self._page(viewport={'width': 1100, 'height': 600}) as page:
+                    collector = MessagePhotos(page)
+                    def respond(route):
+                        if failed and route.request.url.endswith('/2.png'):
+                            route.abort()
+                        elif route.request.url.endswith('.png'):
+                            route.fulfill(status=200, content_type='image/png', body=png)
                         else:
-                            self.assertEqual(len(messages[0]['photos']), 3)
-                            self.assertEqual(messages[0]['photoReport'], {'enabled': True, 'messages': 2, 'found': 3, 'saved': 3, 'errors': 0})
-                            for photo in messages[0]['photos']:
-                                self.assertEqual((Path(root) / 'staging' / photo['key']).read_bytes(), png)
-                        page.close()
-                browser.close()
+                            route.fulfill(status=200, content_type='text/html; charset=utf-8', body=html)
+                    page.route('**/*', respond)
+                    page.goto('https://max.ru/fixture', wait_until='networkidle')
+                    self.assertEqual(page.locator('.media img').count(), 0)
+                    messages = page.locator('.messageWrapper').evaluate_all('(nodes) => nodes.map(node => ({text:node.innerText.trim()}))')
+                    original = [message['text'] for message in messages]
+                    collector.enrich(messages)
+                    self.assertEqual([message['text'] for message in messages], original)
+                    self.assertNotIn('photos', messages[1])
+                    if failed:
+                        self.assertNotIn('photos', messages[0])
+                        self.assertIn('после прокрутки', messages[0]['photoError'])
+                        self.assertEqual(messages[0]['photoReport']['saved'], 0)
+                        self.assertEqual(messages[0]['photoReport']['errors'], 1)
+                    else:
+                        self.assertEqual(len(messages[0]['photos']), 3)
+                        self.assertEqual(messages[0]['photoReport'], {'enabled': True, 'messages': 2, 'found': 3, 'saved': 3, 'errors': 0})
+                        for photo in messages[0]['photos']:
+                            self.assertEqual((Path(root) / 'staging' / photo['key']).read_bytes(), png)
 
     def test_disabled_capture_reports_status_without_browser_or_disk_access(self):
         with patch.dict(os.environ, {'PARSER_CAPTURE_PHOTOS': '0'}):
@@ -67,10 +85,7 @@ class PhotoTests(unittest.TestCase):
             self.assertEqual(message['photoReport'], {'enabled': False, 'messages': 1, 'found': 0, 'saved': 0, 'errors': 0})
 
     def test_dom_text_content_album_and_neighbour_boundaries(self):
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True)
-            page = browser.new_page()
+        with self._page() as page:
             page.route('**/*', lambda route: route.abort())
             page.set_content('''<style>
               .bubble {margin-left:300px;width:400px}
@@ -93,26 +108,18 @@ class PhotoTests(unittest.TestCase):
             self.assertEqual(groups[0]["urls"], [f"https://cdn.example/{name}.png" for name in ["one", "two", "three"]])
             self.assertEqual(groups[1]["urls"], [])
             self.assertNotIn("error", groups[1])
-            browser.close()
 
     def test_dom_reports_ambiguous_and_missing_messages(self):
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True)
-            page = browser.new_page()
+        with self._page() as page:
             page.set_content('''<style>article {margin-left:300px;width:400px}</style>
               <article>Одинаковое сообщение</article><article>Одинаковое сообщение</article>''')
             groups = page.evaluate(DOM_SCRIPT, [{"text": "Одинаковое сообщение"}, {"text": "Отсутствующее сообщение"}])
             self.assertEqual([group["urls"] for group in groups], [[], []])
             self.assertIn("однозначно", groups[0]["error"])
             self.assertIn("найден", groups[1]["error"])
-            browser.close()
 
     def test_dom_does_not_take_photo_from_adjacent_article_without_text_wrapper(self):
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True)
-            page = browser.new_page()
+        with self._page() as page:
             page.route('**/*', lambda route: route.abort())
             page.set_content('''<style>main {margin-left:300px;width:400px}</style><main>
               <article data-mid="1">Новость без фото</article>
@@ -120,7 +127,6 @@ class PhotoTests(unittest.TestCase):
               </main>''')
             groups = page.evaluate(DOM_SCRIPT, [{"text": "Новость без фото", "id": "1"}])
             self.assertEqual(groups, [{"urls": []}])
-            browser.close()
 
     def test_remembers_images_loaded_by_fetch_only_with_image_mime(self):
         with patch.dict(os.environ, {"PARSER_CAPTURE_PHOTOS": "1"}):
@@ -140,12 +146,9 @@ class PhotoTests(unittest.TestCase):
             self.assertEqual(message["photoError"], "Не найден контейнер сообщения")
 
     def test_completed_browser_response_keeps_original_bytes(self):
-        from playwright.sync_api import sync_playwright
         png = fixture_png()
         with tempfile.TemporaryDirectory(prefix='smart-leads-photos-') as root, patch.dict(os.environ, {'PARSER_CAPTURE_PHOTOS': '1', 'LEAD_MEDIA_DIR': root}):
-            with sync_playwright() as playwright:
-                browser = playwright.chromium.launch(headless=True)
-                page = browser.new_page()
+            with self._page() as page:
                 collector = MessagePhotos(page)
                 html = '''<article data-mid="1" style="margin-left:300px;width:400px">Фотография авто
                   <img src="/photo.png" width="160" height="100">
@@ -168,7 +171,6 @@ class PhotoTests(unittest.TestCase):
                 for photo in messages[0]['photos']:
                     self.assertEqual(photo['mimeType'], 'image/png')
                     self.assertEqual((Path(root) / 'staging' / photo['key']).read_bytes(), png)
-                browser.close()
 
     def test_files_and_failure_isolation(self):
         data = b"\xff\xd8\xff" + b"x" * 20
@@ -187,10 +189,7 @@ class PhotoTests(unittest.TestCase):
             self.assertIsNone(image_mime(b"\xff\xd8\xff" + b"x" * (5 * 1024 * 1024)))
 
     def test_dom_associates_only_own_photo(self):
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True)
-            page = browser.new_page()
+        with self._page() as page:
             page.set_content('''<style>article {margin-left:300px;width:400px} img {width:200px;height:150px}</style>
               <article data-mid="1"><div class="MessageText">Новость авто</div><img id="auto"><div class="avatar"><img id="avatar"></div></article>
               <article data-mid="2"><div class="MessageText">Новость спорта</div><img id="sport"></article>
@@ -201,13 +200,9 @@ class PhotoTests(unittest.TestCase):
             } }''')
             result = page.evaluate(DOM_SCRIPT, [{"text": "Новость авто", "id": "1"}, {"text": "Новость спорта"}, {"text": "Повтор текста"}])
             self.assertEqual([group["urls"] for group in result], [["blob:https://max.ru/auto"], ["blob:https://max.ru/sport"], []])
-            browser.close()
 
     def test_dom_finds_photo_above_text_without_message_id(self):
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True)
-            page = browser.new_page()
+        with self._page() as page:
             page.set_content('''<style>.messageItem {margin-left:300px;width:400px}
               img {width:300px;height:160px}</style>
               <div class="messageItem"><div class="PhotoPreview"><img id="news"></div>
@@ -222,13 +217,9 @@ class PhotoTests(unittest.TestCase):
             } }''')
             result = page.evaluate(DOM_SCRIPT, [{"text": "Внимание родителям!"}, {"text": "Другая новость"}])
             self.assertEqual([group["urls"] for group in result], [["blob:https://max.ru/news"], ["blob:https://max.ru/neighbour"]])
-            browser.close()
 
     def test_dom_ignores_stale_dom_index_pointing_to_different_message(self):
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True)
-            page = browser.new_page()
+        with self._page() as page:
             page.set_content('''<style>.history .messageWrapper {margin-left:300px;width:400px} img {width:300px;height:160px}</style>
               <div class="history">
                 <div data-index="5"><div class="messageWrapper"><div class="bubbleContent">
@@ -251,15 +242,11 @@ class PhotoTests(unittest.TestCase):
                 "engagement": {"body": "Трамп выступил против ударов по Ирану"},
             }])
             self.assertEqual(result[0]["urls"], ["blob:https://max.ru/trump"])
-            browser.close()
 
     def test_video_poster_and_canvas_frame_produce_single_preview_image(self):
-        from playwright.sync_api import sync_playwright
         png = fixture_png()
         with tempfile.TemporaryDirectory(prefix='smart-leads-video-preview-') as root, patch.dict(os.environ, {'PARSER_CAPTURE_PHOTOS': '1', 'LEAD_MEDIA_DIR': root}):
-            with sync_playwright() as playwright:
-                browser = playwright.chromium.launch(headless=True)
-                page = browser.new_page(viewport={'width': 1100, 'height': 600})
+            with self._page(viewport={'width': 1100, 'height': 600}) as page:
                 collector = MessagePhotos(page)
                 html = '''<style>.history .messageWrapper {margin-left:300px;width:400px} .video, video {display:block;width:240px;height:140px;background:#223344}</style>
                   <div class="history">
@@ -289,7 +276,6 @@ class PhotoTests(unittest.TestCase):
                 self.assertEqual(len(messages[1]['photos']), 1)
                 self.assertEqual(messages[1]['photos'][0]['mimeType'], 'image/jpeg')
                 self.assertGreater(len((Path(root) / 'staging' / messages[1]['photos'][0]['key']).read_bytes()), 100)
-                browser.close()
 
 
 if __name__ == "__main__":

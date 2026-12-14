@@ -345,8 +345,8 @@ export function MaxPublicationSettings({ integrationBusy, maxConfigured, credent
       </div>
       {missingChannel && <p className="text-xs text-zinc-400">Выберите канал для категорий, у которых включена публикация.</p>}
       <button type="button" onClick={save} disabled={!changed.length || missingChannel}
-        className="rounded-lg bg-accent px-5 py-3 text-sm font-bold text-black disabled:opacity-40">
-        {busy === 'save' ? 'Сохраняем…' : 'Сохранить публикацию'}
+        className="rounded-lg bg-accent px-5 py-3 text-sm font-bold text-black disabled:cursor-not-allowed disabled:opacity-40">
+        {busy === 'save' ? 'Сохраняем…' : !changed.length && saveFeedback?.ok ? 'Сохранено' : 'Сохранить публикацию'}
       </button>
       {saveProgress && <p role="status" className="text-sm text-zinc-400">{saveProgress}</p>}
       <PublicationFeedback feedback={saveFeedback} />

@@ -53,12 +53,27 @@ export function MasterSlotSettingsClient({
   const [category, setCategory] = useState(initial.category);
   const [city, setCity] = useState(initial.city);
   const [allCities, setAllCities] = useState(initial.allCities || !initial.city);
+  const [savedSnapshot, setSavedSnapshot] = useState({
+    enabled: initial.enabled,
+    category: initial.category,
+    city: initial.city,
+    allCities: initial.allCities || !initial.city,
+  });
   const [cardsCount, setCardsCount] = useState<number | null>(initial.cardsCount);
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(
     initial.error ? { type: 'error', text: initial.error } : null,
   );
+
+  const currentCity = allCities ? '' : city;
+  const savedCity = savedSnapshot.allCities ? '' : savedSnapshot.city;
+  const hasChanges =
+    token.trim().length > 0 ||
+    enabled !== savedSnapshot.enabled ||
+    category !== savedSnapshot.category ||
+    allCities !== savedSnapshot.allCities ||
+    currentCity !== savedCity;
 
   const handleGenerate = () => {
     setToken(generateHexKey());
@@ -106,11 +121,21 @@ export function MasterSlotSettingsClient({
       if (!response.ok) {
         throw new Error(data.error || 'Не удалось сохранить настройки.');
       }
-      setEnabled(Boolean(data.enabled));
+      const nextEnabled = Boolean(data.enabled);
+      const nextCategory = data.category ?? category;
+      const nextCity = data.city ?? city;
+      const nextAllCities = data.allCities ?? allCities;
+      setEnabled(nextEnabled);
       setHasToken(Boolean(data.hasToken));
-      setCategory(data.category ?? category);
-      setCity(data.city ?? city);
-      setAllCities(data.allCities ?? allCities);
+      setCategory(nextCategory);
+      setCity(nextCity);
+      setAllCities(nextAllCities);
+      setSavedSnapshot({
+        enabled: nextEnabled,
+        category: nextCategory,
+        city: nextCity,
+        allCities: nextAllCities,
+      });
       setCardsCount(typeof data.cardsCount === 'number' ? data.cardsCount : null);
       if (options?.clearToken) {
         setToken('');
@@ -198,7 +223,7 @@ export function MasterSlotSettingsClient({
                 id="ms-token"
                 type={showToken ? 'text' : 'password'}
                 value={token}
-                onChange={(e) => setToken(e.target.value)}
+                onChange={(e) => { setToken(e.target.value); setNotice(null); }}
                 autoComplete="off"
                 spellCheck={false}
                 placeholder={
@@ -270,7 +295,7 @@ export function MasterSlotSettingsClient({
             <select
               id="ms-category"
               value={category}
-              onChange={(e) => setCategory(e.target.value)}
+              onChange={(e) => { setCategory(e.target.value); setNotice(null); }}
               className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-accent"
             >
               <option value="">Выберите категорию…</option>
@@ -294,6 +319,7 @@ export function MasterSlotSettingsClient({
                 const selectedCity = e.target.value;
                 setAllCities(selectedCity === '');
                 setCity(selectedCity);
+                setNotice(null);
               }}
               className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-accent"
             >
@@ -312,7 +338,7 @@ export function MasterSlotSettingsClient({
           <input
             type="checkbox"
             checked={enabled}
-            onChange={(e) => setEnabled(e.target.checked)}
+            onChange={(e) => { setEnabled(e.target.checked); setNotice(null); }}
             className="mt-0.5 h-4 w-4 accent-[var(--accent)]"
           />
           <div className="space-y-0.5">
@@ -352,12 +378,12 @@ export function MasterSlotSettingsClient({
 
         <button
           type="button"
-          disabled={saving}
+          disabled={saving || !hasChanges}
           onClick={() => void submit()}
-          className="inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-3 text-xs font-bold uppercase tracking-wider text-black transition-all hover:opacity-90 disabled:opacity-50"
+          className="inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-3 text-xs font-bold uppercase tracking-wider text-black transition-all hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
         >
           {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
-          {saving ? 'Сохраняю…' : 'Сохранить настройки'}
+          {saving ? 'Сохраняю…' : !hasChanges && notice?.type === 'success' ? 'Сохранено' : 'Сохранить настройки'}
         </button>
       </div>
 

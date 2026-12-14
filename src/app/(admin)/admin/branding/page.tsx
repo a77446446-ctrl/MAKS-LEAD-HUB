@@ -19,6 +19,7 @@ export default function BrandingPage() {
   const current = useBranding();
   const router = useRouter();
   const [draft, setDraft] = useState<Branding>(current);
+  const [saved, setSaved] = useState<Branding | null>(null);
   const [loading, setLoading] = useState(true);
   const [brandingKey, setBrandingKey] = useState('');
   const [ready, setReady] = useState(false);
@@ -32,7 +33,7 @@ export default function BrandingPage() {
       .then(async response => {
         if (!response.ok) throw new Error(response.status === 403 || response.status === 401 ? 'Настройки доступны только владельцу экземпляра.' : 'Не удалось загрузить настройки.');
         const value = parseBranding(await response.json());
-        if (!controller.signal.aborted) { setDraft(value); setBrandingKey(response.headers.get('X-Branding-Key') || ''); setReady(true); }
+        if (!controller.signal.aborted) { setDraft(value); setSaved(value); setBrandingKey(response.headers.get('X-Branding-Key') || ''); setReady(true); }
       })
       .catch(cause => { if (!controller.signal.aborted) setError(cause.message); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
@@ -52,7 +53,9 @@ export default function BrandingPage() {
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || 'Не удалось сохранить');
-      setDraft(parseBranding(body));
+      const persisted = parseBranding(body);
+      setDraft(persisted);
+      setSaved(persisted);
       setMessage('Бренд сохранён. Новые настройки применены к приложению.');
       router.refresh();
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Ошибка сохранения'); }
@@ -78,6 +81,26 @@ export default function BrandingPage() {
     finally { setBusy(false); }
   }
 
+  const hasChanges = Boolean(saved) && (
+    draft.name !== saved!.name
+    || draft.tagline !== saved!.tagline
+    || draft.description !== saved!.description
+    || draft.welcomeText !== saved!.welcomeText
+    || draft.supportEmail !== saved!.supportEmail
+    || draft.accent.toUpperCase() !== saved!.accent.toUpperCase()
+    || draft.logoUrl !== saved!.logoUrl
+    || draft.heroImageUrl !== saved!.heroImageUrl
+  );
+  const differsFromDefault = (
+    draft.name.trim() !== DEFAULT_BRANDING.name
+    || draft.tagline.trim() !== DEFAULT_BRANDING.tagline
+    || draft.description.trim() !== DEFAULT_BRANDING.description
+    || draft.welcomeText.trim() !== DEFAULT_BRANDING.welcomeText
+    || draft.supportEmail.trim() !== DEFAULT_BRANDING.supportEmail
+    || draft.accent.toUpperCase() !== DEFAULT_BRANDING.accent
+    || Boolean(draft.logoUrl)
+    || Boolean(draft.heroImageUrl)
+  );
   const rgb = [1, 3, 5].map(offset => Number.parseInt(draft.accent.slice(offset, offset + 2), 16)).join(' ');
   return <div className="admin-page">
     <header className="admin-page-header !block">
@@ -102,29 +125,61 @@ export default function BrandingPage() {
               className="mt-2 block min-h-11 w-full rounded-lg border border-zinc-600 bg-zinc-900 px-3 py-2 text-white focus:outline-accent" />}
             {field.key === 'name' && (
               <span className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs font-normal text-zinc-400">
-                <span>Если оставить стандартное название и не загружать логотип, в шапке ленты отобразится нейтральный знак приложения и название По Делам.</span>
+                <span>Если оставить стандартное название и не загружать логотип, в приложении отобразится фирменный логотип По Делам.</span>
                 {draft.name.trim() !== DEFAULT_BRANDING.name && (
-                  <button type="button" onClick={() => { setDraft({ ...draft, name: DEFAULT_BRANDING.name }); setMessage(''); }} className="text-accent underline">
+                  <button type="button" onClick={() => { setDraft({ ...draft, name: DEFAULT_BRANDING.name }); setMessage(''); setError(''); }} className="text-accent underline">
                     Вернуть название По Делам
                   </button>
                 )}
               </span>
             )}
           </label>)}
-          <label className="block text-sm font-bold">Акцентный цвет
-            <input type="color" value={draft.accent} onChange={event => setDraft({ ...draft, accent: event.target.value })} className="mt-2 block h-12 w-24 cursor-pointer" />
+          <div className="block text-sm font-bold">
+            <label htmlFor="brand-accent">Акцентный цвет</label>
+            <div className="mt-2 flex flex-wrap items-center gap-3">
+              <input id="brand-accent" type="color" value={draft.accent}
+                onChange={event => { setDraft({ ...draft, accent: event.target.value.toUpperCase() }); setMessage(''); setError(''); }}
+                className="block h-12 w-24 cursor-pointer rounded border border-zinc-600 bg-zinc-900" />
+              <span className="font-mono text-xs font-semibold text-zinc-300">{draft.accent.toUpperCase()}</span>
+              {draft.accent.toUpperCase() !== DEFAULT_BRANDING.accent && (
+                <button type="button"
+                  onClick={() => { setDraft({ ...draft, accent: DEFAULT_BRANDING.accent }); setMessage(''); setError(''); }}
+                  className="rounded-lg border border-zinc-600 px-3 py-2 text-xs font-bold text-accent transition-colors hover:bg-zinc-800">
+                  Вернуть стандартный цвет ({DEFAULT_BRANDING.accent})
+                </button>
+              )}
+            </div>
             <span className="mt-2 block text-xs font-normal text-zinc-400">Светлый оттенок для кнопок с чёрным текстом. Читаемость проверяется при сохранении.</span>
-          </label>
+          </div>
           <label className="block text-sm font-bold">Логотип
             <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={event => { void upload(event.target.files?.[0], 'logoUrl'); event.target.value = ''; }} className="mt-2 block w-full text-xs" />
           </label>
-          {draft.logoUrl && <button type="button" onClick={() => setDraft({ ...draft, logoUrl: '' })} className="text-sm underline">Использовать стандартный знак</button>}
+          {draft.logoUrl && (
+            <button type="button"
+              onClick={() => { setDraft({ ...draft, logoUrl: '' }); setMessage(''); setError(''); }}
+              className="rounded-lg border border-zinc-600 px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-zinc-800">
+              Удалить логотип и вернуть стандартный
+            </button>
+          )}
           <label className="block text-sm font-bold">Картинка главной страницы
             <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={event => { void upload(event.target.files?.[0], 'heroImageUrl'); event.target.value = ''; }} className="mt-2 block w-full text-xs" />
             <span className="mt-2 block text-xs font-normal text-zinc-400">PNG, JPEG, WEBP или GIF до 5 МБ. Изображение целиком помещается между логотипом и описанием; лучше подходит вертикальная иллюстрация.</span>
           </label>
-          {draft.heroImageUrl && <button type="button" onClick={() => setDraft({ ...draft, heroImageUrl: '' })} className="text-sm underline">Убрать картинку главной страницы</button>}
-          <button type="submit" className="block w-full rounded-lg bg-accent px-5 py-4 font-black text-black hover:brightness-95">{busy ? 'Сохраняем…' : 'Сохранить бренд'}</button>
+          {draft.heroImageUrl && (
+            <button type="button"
+              onClick={() => { setDraft({ ...draft, heroImageUrl: '' }); setMessage(''); setError(''); }}
+              className="rounded-lg border border-zinc-600 px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-zinc-800">
+              Удалить картинку главной страницы
+            </button>
+          )}
+          {differsFromDefault && (
+            <button type="button"
+              onClick={() => { setDraft({ ...DEFAULT_BRANDING }); setMessage(''); setError(''); }}
+              className="block w-full rounded-lg border border-zinc-600 px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-zinc-800">
+              Вернуть стандартный бренд По Делам (тексты, цвет и картинки)
+            </button>
+          )}
+          <button type="submit" disabled={busy || loading || !ready || !hasChanges} className="block w-full rounded-lg bg-accent px-5 py-4 font-black text-black hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-40">{busy ? 'Сохраняем…' : !hasChanges && message ? 'Сохранено' : 'Сохранить бренд'}</button>
         </fieldset>
       </form>
       <section aria-label="Предпросмотр бренда" className="min-w-0 rounded-2xl bg-white p-4 text-black" style={{ '--accent-rgb': rgb } as CSSProperties}>
