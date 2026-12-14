@@ -77,22 +77,26 @@ async (input) => {
         if (node.matches('.image-placeholder')) {
           const siblingImg = siblingLoadedImage(node, container);
           if (siblingImg) continue;
-          const img = node.querySelector('img');
-          if (img) {
-            const url = isLoadedImage(img, minNatW, minNatH, false) ? (img.currentSrc || img.src) : null;
-            // Иконка < 40px, полностью загруженная извне, не должна вечно блокировать альбом как pending.
-            if (!url && img.complete && img.naturalWidth > 0 && img.naturalWidth < 40 && img.naturalHeight < 40 && !isRemoteOrBlob(img.currentSrc || img.src)) continue;
-            entries.push({ target: node, url });
+          const imgs = Array.from(node.querySelectorAll('img'));
+          const loadedInner = imgs.find(img => isLoadedImage(img, minNatW, minNatH, false));
+          if (loadedInner) {
+            entries.push({ target: node, url: loadedInner.currentSrc || loadedInner.src });
             continue;
           }
-          const styleUrls = extractUrlsFromStyle(node);
+          const styleUrls = [
+            ...extractUrlsFromStyle(node),
+            ...Array.from(node.querySelectorAll('*')).flatMap(extractUrlsFromStyle),
+          ];
           if (styleUrls.length) {
-            for (const url of styleUrls) {
+            for (const url of [...new Set(styleUrls)]) {
               if (entries.length < 6) entries.push({ target: node, url });
             }
-          } else {
-            entries.push({ target: node, url: null });
+            continue;
           }
+          if (imgs.length && imgs.every(img => img.complete && img.naturalWidth > 0 && img.naturalWidth < 40 && img.naturalHeight < 40 && !isRemoteOrBlob(img.currentSrc || img.src))) {
+            continue;
+          }
+          entries.push({ target: node, url: null });
           continue;
         }
         const img = node;
@@ -324,6 +328,29 @@ async (input) => {
     }
     return { found: true, urls: [] };
   };
+  const findScroller = (el) => {
+    let cur = el?.parentElement;
+    while (cur && cur !== document.body) {
+      const style = getComputedStyle(cur);
+      if (/(auto|scroll)/.test(style.overflowY) && cur.scrollHeight > cur.clientHeight + 20) return cur;
+      cur = cur.parentElement;
+    }
+    return document.querySelector('.history .scrollListScrollable, .scrollListScrollable');
+  };
+  const describePending = (node) => {
+    const pBox = node.getBoundingClientRect();
+    const cls = String(node.className || '').trim().split(/\s+/).filter(Boolean).slice(0, 2).join('.');
+    const tag = String(node.tagName || 'node').toLowerCase() + (cls ? '.' + cls : '');
+    const imgs = node.tagName === 'IMG' ? [node] : Array.from(node.querySelectorAll('img'));
+    const imgSummary = imgs.slice(0, 2).map(img => {
+      const src = img.currentSrc || img.src || '';
+      const kind = !src ? 'empty' : src.startsWith('data:') ? 'data' : src.startsWith('blob:') ? 'blob' : 'https';
+      return `${img.naturalWidth}x${img.naturalHeight}:${img.complete ? 'c1' : 'c0'}:${kind}`;
+    }).join(',');
+    const bg = getComputedStyle(node).backgroundImage || '';
+    const bgKind = !bg || bg === 'none' ? 'none' : bg.includes('data:') ? 'data' : bg.includes('blob:') ? 'blob' : 'url';
+    return `${tag} ${Math.round(pBox.width)}x${Math.round(pBox.height)}; imgs=${imgs.length}${imgSummary ? '[' + imgSummary + ']' : ''}; bg=${bgKind}`;
+  };
   const revealMissingMessage = async (message, initialState, deadline) => {
     if (initialState.found || initialState.error?.includes('однозначно')) return initialState;
     const scroller = document.querySelector('.history .scrollListScrollable');
@@ -366,21 +393,23 @@ async (input) => {
     const messageDeadline = Math.min(deadline, Date.now() + 7500);
     let attempt = 0;
     while (state.pending?.length && Date.now() < messageDeadline) {
-      // Прокручиваем сразу все незагрузившиеся плитки, чтобы альбом грузился параллельно.
-      for (const pendingNode of state.pending) {
-        pendingNode.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
-      }
-      const scroller = document.querySelector('.history .scrollListScrollable');
-      if (scroller) {
-        if (attempt > 0 && attempt % 2 === 0) {
-          scroller.scrollTop = Math.max(0, scroller.scrollTop - 24);
-          await new Promise(resolve => setTimeout(resolve, 40));
-          state.pending[0].scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      if (attempt === 0 || attempt === 13 || attempt === 27) {
+        // Ставим все ожидаемые плитки в видимую зону и не сбрасываем скроллом начатую загрузку.
+        for (const pendingNode of state.pending) {
+          pendingNode.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
         }
-        scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
+        const scroller = findScroller(state.pending[0]);
+        if (scroller) {
+          if (attempt > 0) {
+            scroller.scrollTop = Math.max(0, scroller.scrollTop - 24);
+            await new Promise(resolve => setTimeout(resolve, 40));
+            state.pending[0].scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+          }
+          scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
+        }
       }
       attempt++;
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await new Promise(resolve => setTimeout(resolve, 150));
       // MAX может заменить узлы при виртуализации списка. Повторно проверяем привязку к тексту.
       state = locate(message);
     }
@@ -399,11 +428,7 @@ async (input) => {
       state = locate(message);
     }
     if (state.pending?.length) {
-      const pendingNode = state.pending[0];
-      const pBox = pendingNode.getBoundingClientRect();
-      const cls = String(pendingNode.className || '').trim().split(/\s+/).filter(Boolean).slice(0, 2).join('.');
-      const tag = String(pendingNode.tagName || 'node').toLowerCase() + (cls ? '.' + cls : '');
-      const diag = `${tag} ${Math.round(pBox.width)}x${Math.round(pBox.height)}`;
+      const diag = describePending(state.pending[0]);
       // Частичный альбом не сохраняем: иначе позиции снимков перепутаются при повторном сборе.
       groups.push({ urls: [], error: Date.now() >= deadline
         ? `Достигнут лимит ожидания фотографий за проход (${diag}); повторите сбор`

@@ -501,6 +501,65 @@ class PhotoTests(unittest.TestCase):
                 self.assertIsNone(messages[0].get('photoError'))
                 self.assertEqual(len(messages[0].get('photos', [])), 3)
 
+    def test_nested_multiple_imgs_and_child_background_inside_placeholder(self):
+        import base64
+        png = fixture_png()
+        tiny_blur = 'data:image/png;base64,' + base64.b64encode(png).decode('ascii')
+        with tempfile.TemporaryDirectory(prefix='smart-leads-nested-') as root, patch.dict(os.environ, {'PARSER_CAPTURE_PHOTOS': '1', 'LEAD_MEDIA_DIR': root}):
+            with self._page(viewport={'width': 1100, 'height': 600}) as page:
+                collector = MessagePhotos(page)
+                html = f'''<style>
+                  .history .messageWrapper {{ margin-left: 300px; width: 420px; }}
+                  .media .slot {{ position: relative; width: 160px; height: 100px; margin-bottom: 6px; }}
+                  .media .image-placeholder {{ position: relative; width: 160px; height: 100px; }}
+                  .media .blur {{ width: 20px; height: 20px; }}
+                  .media .real {{ width: 160px; height: 100px; display: block; }}
+                  .media .layer {{ width: 160px; height: 100px; background-size: cover; }}
+                </style>
+                <div class="history"><div data-index="1"><div class="messageWrapper"><div class="bubbleContent">
+                  <div class="media">
+                    <div class="slot"><div class="image-placeholder">
+                      <img class="blur" src="{tiny_blur}">
+                      <img class="real" src="https://max.ru/real1.png">
+                    </div></div>
+                    <div class="slot"><div class="image-placeholder">
+                      <div class="layer" style="background-image: url('https://max.ru/real2.png')"></div>
+                    </div></div>
+                  </div>
+                  <div class="text">Монтажник с двумя вложенными фото</div>
+                </div></div></div></div>'''
+                page.route('**/*', lambda route: route.fulfill(
+                    status=200,
+                    content_type='image/png' if route.request.url.endswith('.png') else 'text/html; charset=utf-8',
+                    body=png if route.request.url.endswith('.png') else html,
+                ))
+                page.goto('https://max.ru/nested-fixture', wait_until='networkidle')
+                messages = [{'text': 'Монтажник с двумя вложенными фото', 'domIndex': '1', 'engagement': {'body': 'Монтажник с двумя вложенными фото'}}]
+                collector.enrich(messages)
+                self.assertIsNone(messages[0].get('photoError'))
+                self.assertEqual(len(messages[0].get('photos', [])), 2)
+
+    def test_network_failure_diagnostics_appended_to_scroll_error(self):
+        with tempfile.TemporaryDirectory(prefix='smart-leads-net-') as root, patch.dict(os.environ, {'PARSER_CAPTURE_PHOTOS': '1', 'LEAD_MEDIA_DIR': root}):
+            fake_page = SimpleNamespace(
+                on=lambda *args: None,
+                evaluate=lambda script, payload=None: [{
+                    'urls': [],
+                    'error': 'Фотографии MAX не загрузились после прокрутки за отведённое время (div.image-placeholder 380x240; imgs=0; bg=none)',
+                }],
+            )
+            collector = MessagePhotos(fake_page)
+            collector._failed(SimpleNamespace(resource_type='image', failure='net::ERR_TIMED_OUT'))
+            collector._finished(SimpleNamespace(
+                resource_type='image',
+                response=lambda: SimpleNamespace(status=403, url='https://cdn.example.com/blocked.jpg', headers={}),
+            ))
+            messages = [{'text': 'Требуется мастер', 'domIndex': '1'}]
+            collector.enrich(messages)
+            err = messages[0].get('photoError', '')
+            self.assertIn('после прокрутки', err)
+            self.assertIn('сеть: net::ERR_TIMED_OUT, HTTP 403', err)
+
 
 if __name__ == "__main__":
     unittest.main()

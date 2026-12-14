@@ -31,13 +31,31 @@ class MessagePhotos:
         self.page = page
         self.enabled = os.environ.get("PARSER_CAPTURE_PHOTOS") == "1"
         self.responses = {}
+        self.failed_media = []
         if self.enabled:
             page.on("requestfinished", self._finished)
+            page.on("requestfailed", self._failed)
+
+    def _record_failure(self, reason):
+        if reason and reason not in self.failed_media and len(self.failed_media) < 5:
+            self.failed_media.append(reason)
+
+    def _failed(self, request):
+        try:
+            if getattr(request, "resource_type", None) != "image":
+                return
+            failure = request.failure
+            reason = failure if isinstance(failure, str) else getattr(failure, "error_text", "") or "failed"
+            self._record_failure(str(reason)[:80])
+        except Exception:
+            pass
 
     def _finished(self, request):
         try:
             response = request.response()
             if response:
+                if getattr(request, "resource_type", None) == "image" and getattr(response, "status", 200) >= 400:
+                    self._record_failure(f"HTTP {response.status}")
                 self._remember(response)
         except Exception:
             pass
@@ -243,7 +261,10 @@ class MessagePhotos:
                 group = self.page.evaluate(DOM_SCRIPT, {"messages": [message], "budgetMs": remaining_ms})[0]
                 report['found'] += len(group['urls'][:6])
                 if group.get("error"):
-                    message["photoError"] = group["error"]
+                    err_text = group["error"]
+                    if self.failed_media and ("после прокрутки" in err_text or "лимит ожидания" in err_text):
+                        err_text = f"{err_text}; сеть: {', '.join(self.failed_media)}"
+                    message["photoError"] = err_text
                 for url in group["urls"][:6]:
                     if time.monotonic() >= work_deadline:
                         message["photoError"] = "Исчерпан общий бюджет медиа; текст сохранён"
