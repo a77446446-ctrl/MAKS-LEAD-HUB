@@ -15,10 +15,35 @@ interface LeadCardProps {
   highlighted?: boolean;
   speechEnabled?: boolean;
   speechEmphasized?: boolean;
+  monetizationEnabled?: boolean;
 }
 
 const phoneContactClass = 'm-1 inline-flex items-center gap-1 whitespace-nowrap rounded border border-black bg-accent px-1.5 py-0.5 align-middle text-[11px] font-black text-black';
 const linkContactClass = 'm-1 inline-flex items-center gap-1 whitespace-nowrap rounded border border-black bg-black px-1.5 py-0.5 align-middle text-[11px] font-black text-white';
+
+function moscowDayKey(date: Date): string {
+  return date.toLocaleDateString('en-CA', { timeZone: 'Europe/Moscow' });
+}
+
+function formatLeadRelativeAge(value: unknown): string | null {
+  const date = new Date(String(value || ''));
+  if (!Number.isFinite(date.getTime())) return null;
+  const now = new Date();
+  const diffMs = now.getTime() - date.getTime();
+  if (diffMs < 0) return diffMs > -300_000 ? 'Только что' : null;
+  const targetDay = moscowDayKey(date);
+  const todayDay = moscowDayKey(now);
+  const yesterdayDay = moscowDayKey(new Date(now.getTime() - 86_400_000));
+  if (targetDay === todayDay) {
+    const mins = Math.floor(diffMs / 60_000);
+    if (mins < 1) return 'Только что';
+    if (mins < 60) return `${mins} мин назад`;
+    const hours = Math.floor(mins / 60);
+    return hours > 0 ? `${hours} ч назад` : 'Сегодня';
+  }
+  if (targetDay === yesterdayDay) return 'Вчера';
+  return null;
+}
 
 function formatLeadCreatedAt(value: unknown): string {
   const date = new Date(String(value || ''));
@@ -28,7 +53,7 @@ function formatLeadCreatedAt(value: unknown): string {
   return `${time}, ${day}`;
 }
 
-export const LeadCard = ({ lead, onBuy, isPurchased, highlighted, speechEnabled, speechEmphasized }: LeadCardProps) => {
+export const LeadCard = ({ lead, onBuy, isPurchased, highlighted, speechEnabled, speechEmphasized, monetizationEnabled = true }: LeadCardProps) => {
   const [expanded, setExpanded] = useState(false);
 
   const isInfo = lead.category?.slug === 'info' || lead.category?.name?.toLowerCase().includes('инфо');
@@ -36,6 +61,7 @@ export const LeadCard = ({ lead, onBuy, isPurchased, highlighted, speechEnabled,
   // Mask contacts if it's not purchased yet, regardless of price
   const shouldMask = !isPurchased && !isInfo;
   const locationLabel = leadLocationLabel(lead.rawText, lead.city);
+  const relativeAge = formatLeadRelativeAge(lead.createdAt);
 
   const renderTextWithLinks = (text: string, truncateAt?: number, markAddresses = true) => {
     if (!text) return null;
@@ -139,7 +165,7 @@ export const LeadCard = ({ lead, onBuy, isPurchased, highlighted, speechEnabled,
         )}
 
         {/* Header (Category & Time) */}
-        <div className="flex items-start justify-between mb-3">
+        <div className="flex items-start justify-between mb-3 gap-2">
           <div className="flex items-center gap-2 flex-wrap">
             <span className={`text-[9px] uppercase tracking-widest font-black px-2 py-0.5 border border-black w-fit ${
               isInfo ? 'bg-purple-500 text-white' : 'bg-black text-accent'
@@ -151,6 +177,11 @@ export const LeadCard = ({ lead, onBuy, isPurchased, highlighted, speechEnabled,
                 ПОЛУЧЕНО
               </span>
             )}
+            {relativeAge && (
+              <span className="text-[#666] text-[11px] font-medium">
+                {relativeAge}
+              </span>
+            )}
           </div>
           <div title="Добавлено в приложение" className="flex items-center text-[#666] text-[11px] font-medium gap-1 ml-2 shrink-0">
             <Clock size={12} aria-hidden="true" />
@@ -158,19 +189,30 @@ export const LeadCard = ({ lead, onBuy, isPurchased, highlighted, speechEnabled,
           </div>
         </div>
 
+        <LeadPhotos photos={lead.media} />
+
         {/* Title */}
-        <h3 className="text-black font-bold text-[17px] leading-snug mb-3">
+        <h3 className="text-black font-bold text-[17px] leading-snug mb-2.5">
           <LeadText text={lead.title} />
         </h3>
 
-        <LeadPhotos photos={lead.media} />
-
         {/* Text Body */}
-        <p className="text-[#333] text-[14px] leading-relaxed mb-6 font-medium whitespace-pre-wrap break-words">
+        <p className="text-[#333] text-[14px] leading-relaxed mb-4 font-medium whitespace-pre-wrap break-words">
           {expanded ? renderTextWithLinks(lead.rawText) : renderTextWithLinks(lead.rawText, 280)}
         </p>
 
-        {speechEnabled && <div className="grid grid-cols-2">
+        {(lead.rawText?.length || 0) > 280 && (
+          <button
+            type="button"
+            onClick={() => setExpanded(!expanded)}
+            aria-expanded={expanded}
+            className="text-zinc-700 text-xs font-semibold hover:text-black mb-4 border-b border-zinc-300 pb-0.5 inline-block"
+          >
+            {expanded ? 'Скрыть' : 'Подробнее...'}
+          </button>
+        )}
+
+        {speechEnabled && <div className="mb-3 grid grid-cols-2">
           <PublicationSpeechButton
             title={lead.title ?? ''}
             body={lead.rawText ?? ''}
@@ -179,30 +221,23 @@ export const LeadCard = ({ lead, onBuy, isPurchased, highlighted, speechEnabled,
           />
         </div>}
         <LeadEngagement value={lead.sourceEngagement} />
-        {(lead.rawText?.length || 0) > 280 && (
-          <button 
-            onClick={() => setExpanded(!expanded)}
-            aria-expanded={expanded}
-            className="text-zinc-700 text-xs font-semibold hover:text-black mb-4 border-b border-zinc-300 pb-0.5"
-          >
-            {expanded ? 'Скрыть' : 'Подробнее...'}
-          </button>
-        )}
       </div>
       
-      <div className="flex flex-wrap items-start justify-between gap-3 mt-auto pt-4 border-t border-[#ddd] relative">
-        {locationLabel && <div className="flex min-w-0 flex-1 items-start gap-1.5 text-[#666] text-xs font-bold z-10 relative">
-          <LeadIcon kind={/^метро\s/iu.test(locationLabel) ? 'metro' : 'location'} />
-          <span className="min-w-0 whitespace-pre-wrap break-words">{renderTextWithLinks(locationLabel, undefined, false)}</span>
-        </div>}
-        {!isInfo && (
-          <div className="ml-auto shrink-0 text-[11px] font-black uppercase bg-white text-black px-2 py-1 border border-black shadow-[2px_2px_0_0_#F2FF00] z-10 relative">
-            {lead.category?.paymentMode === 'SUBSCRIPTION' || lead.category?.paymentMode === 'PRO'
-              ? 'ПО ПОДПИСКЕ' 
-              : lead.price > 0 ? `${lead.price} ₽` : 'БЕСПЛАТНО'}
-          </div>
-        )}
-      </div>
+      {(locationLabel || (!isInfo && monetizationEnabled)) && (
+        <div className="flex flex-wrap items-start justify-between gap-3 mt-auto pt-4 border-t border-[#ddd] relative">
+          {locationLabel && <div className="flex min-w-0 flex-1 items-start gap-1.5 text-[#666] text-xs font-bold z-10 relative">
+            <LeadIcon kind={/^метро\s/iu.test(locationLabel) ? 'metro' : 'location'} />
+            <span className="min-w-0 whitespace-pre-wrap break-words">{renderTextWithLinks(locationLabel, undefined, false)}</span>
+          </div>}
+          {!isInfo && monetizationEnabled && (
+            <div className="ml-auto shrink-0 text-[11px] font-black uppercase bg-white text-black px-2 py-1 border border-black shadow-[2px_2px_0_0_#F2FF00] z-10 relative">
+              {lead.category?.paymentMode === 'SUBSCRIPTION' || lead.category?.paymentMode === 'PRO'
+                ? 'ПО ПОДПИСКЕ' 
+                : lead.price > 0 ? `${lead.price} ₽` : 'БЕСПЛАТНО'}
+            </div>
+          )}
+        </div>
+      )}
 
       {onBuy && !isPurchased && !isInfo && (
         <button 

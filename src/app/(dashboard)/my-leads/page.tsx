@@ -57,13 +57,21 @@ export default function MyLeadsPage() {
         </Link>
       </div>
       
-      <div className="space-y-4">
+      <div>
         {myLeads.length > 0 ? (
-          myLeads.map((lead) => (
-            <div key={lead.id} className="relative">
-              <LeadCard speechEnabled={user?.publicationSpeechEnabled} lead={lead} isPurchased={true} highlighted={lead.id === focusedLeadId} />
-            </div>
-          ))
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+            {myLeads.map((lead) => (
+              <div key={lead.id} className="relative h-full">
+                <LeadCard
+                  speechEnabled={user?.publicationSpeechEnabled}
+                  monetizationEnabled={user?.monetizationEnabled !== false}
+                  lead={lead}
+                  isPurchased={true}
+                  highlighted={lead.id === focusedLeadId}
+                />
+              </div>
+            ))}
+          </div>
         ) : (
           <div className="glass-panel p-10 text-center space-y-4">
             <div className="text-[#ccc] text-4xl">📦</div>

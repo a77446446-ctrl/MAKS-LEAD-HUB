@@ -44,13 +44,20 @@ export default function ArchivePage() {
         <h2 className="text-2xl font-black">Архив</h2>
       </div>
       
-      <div className="space-y-4">
+      <div>
         {archivedLeads.length > 0 ? (
-          archivedLeads.map((lead) => (
-            <div key={lead.id} className="relative opacity-80 hover:opacity-100 transition-opacity">
-              <LeadCard speechEnabled={user?.publicationSpeechEnabled} lead={lead} isPurchased={true} />
-            </div>
-          ))
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+            {archivedLeads.map((lead) => (
+              <div key={lead.id} className="relative h-full opacity-80 hover:opacity-100 transition-opacity">
+                <LeadCard
+                  speechEnabled={user?.publicationSpeechEnabled}
+                  monetizationEnabled={user?.monetizationEnabled !== false}
+                  lead={lead}
+                  isPurchased={true}
+                />
+              </div>
+            ))}
+          </div>
         ) : (
           <div className="glass-panel p-10 text-center space-y-4">
             <div className="text-[#ccc] text-4xl">🗄️</div>

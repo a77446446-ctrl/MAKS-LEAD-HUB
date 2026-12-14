@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { ArrowUp, Loader2, Wallet } from 'lucide-react';
 import { Logo } from '@/components/Logo';
 import { BottomNav } from '@/components/ui/BottomNav';
@@ -13,6 +13,8 @@ import type { User } from '@/types';
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
+  const pathname = usePathname();
+  const wideGrid = pathname === '/dashboard' || pathname === '/my-leads' || pathname === '/archive';
   const { user, setUser, logout } = useUser();
   const [authLoading, setAuthLoading] = useState(true);
   const [showScrollTop, setShowScrollTop] = useState(false);
@@ -90,7 +92,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         )}
       </header>
 
-      <main className="px-6 py-6 max-w-2xl mx-auto">{children}</main>
+      <main className={`px-6 py-6 mx-auto ${wideGrid ? 'max-w-5xl' : 'max-w-2xl'}`}>{children}</main>
       <LegalFooter />
       <PaymentReturnWatcher />
 

@@ -195,12 +195,22 @@ export default function DashboardPage() {
         {loading ? (
           <div className="flex justify-center py-20"><Loader2 className="animate-spin text-accent" size={32} /></div>
         ) : filteredLeads.length > 0 ? (
-          filteredLeads.map((lead) => (
-            <LeadCard speechEnabled={user?.publicationSpeechEnabled} speechEmphasized={listen && lead.id === focusedLeadId} key={lead.id} lead={lead} onBuy={handleBuyLead} highlighted={lead.id === focusedLeadId} />
-          ))
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+            {filteredLeads.map((lead) => (
+              <LeadCard
+                speechEnabled={user?.publicationSpeechEnabled}
+                speechEmphasized={listen && lead.id === focusedLeadId}
+                monetizationEnabled={user?.monetizationEnabled !== false}
+                key={lead.id}
+                lead={lead}
+                onBuy={handleBuyLead}
+                highlighted={lead.id === focusedLeadId}
+              />
+            ))}
+          </div>
         ) : (
-          <div className="text-center py-20 text-white/20">
-            Нет активных заказов
+          <div className="text-center py-20 text-zinc-500 font-medium">
+            {leads.length > 0 ? 'По выбранным фильтрам ничего не найдено' : 'Нет активных заказов'}
           </div>
         )}
         

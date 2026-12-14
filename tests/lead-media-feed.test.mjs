@@ -313,3 +313,50 @@ test('presentLeadEngagement сохраняет реакции и счётчик�
   assert.equal(result.engagement?.time, '12:08');
   assert.deepEqual(result.engagement?.reactions, [{ emoji: '❤️', count: '5' }, { emoji: '⭐', count: '2' }]);
 });
+
+test('карточка ставит фото под категорией, группирует альбом в плитку и скрывает цену без монетизации', () => {
+  const leadLocation = loadTs('src/lib/lead-location.ts', {});
+  const { LeadText, LeadIcon } = loadTs('src/components/ui/LeadText.tsx', {
+    '@/lib/lead-location': leadLocation,
+  });
+  const { LeadPhotos } = loadTs('src/components/cards/LeadPhotos.tsx', {});
+  const { LeadEngagement } = loadTs('src/components/cards/LeadEngagement.tsx', {
+    '@/lib/lead-engagement': loadTs('src/lib/lead-engagement.ts', { './lead-display.ts': loadTs('src/lib/lead-display.ts', {}) }),
+  });
+  const { LeadCard } = loadTs('src/components/cards/LeadCard.tsx', {
+    '@/components/cards/PublicationSpeechButton': { PublicationSpeechButton: () => null },
+    '@/components/cards/LeadPhotos': { LeadPhotos },
+    '@/components/cards/LeadEngagement': { LeadEngagement },
+    '@/components/ui/LeadText': { LeadText, LeadIcon },
+    '@/lib/lead-map-link': loadTs('src/lib/lead-map-link.ts', {}),
+    '@/lib/lead-location': leadLocation,
+  });
+
+  const media = Array.from({ length: 5 }, (_, index) => ({
+    id: `44444444-4444-4444-8444-44444444444${index}`,
+    mimeType: 'image/jpeg',
+  }));
+  const freshAt = new Date(Date.now() - 15 * 60_000).toISOString();
+  const html = renderToStaticMarkup(React.createElement(LeadCard, {
+    lead: {
+      id: 'lead-album',
+      title: 'Ремонт санузла под ключ',
+      rawText: 'Нужен мастер в Казань, оплата по договорённости [контакт скрыт:phone]',
+      city: 'Казань',
+      price: 150,
+      createdAt: freshAt,
+      category: { slug: 'repair', name: 'Мастер на час' },
+      media,
+    },
+    monetizationEnabled: false,
+    onBuy() {},
+  }));
+
+  const categoryIndex = html.indexOf('Мастер на час');
+  const photoIndex = html.indexOf('/api/lead-media/44444444-4444-4444-8444-444444444440');
+  const titleIndex = html.indexOf('Ремонт санузла под ключ');
+  assert.ok(categoryIndex >= 0 && photoIndex > categoryIndex && titleIndex > photoIndex);
+  assert.match(html, /\+2 фото/);
+  assert.match(html, /15 мин назад/);
+  assert.doesNotMatch(html, /150 ₽/);
+});
