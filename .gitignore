@@ -17,3 +17,11 @@ error.txt
 last_error.txt
 leads_check.json
 script_dump.js
+gitlog.txt
+test.js
+.kilo/
+scratch/
+LEAD_HUB_real_design_preview/
+data/
+backups/
+.venv/
