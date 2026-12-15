@@ -32,3 +32,4 @@ await import('./masterslot-feed.test.mjs');
 await import('./settings-persistence.test.mjs');
 await import('./settings-save.test.mjs');
 await import('./lead-media-feed.test.mjs');
+await import('./seo.test.mjs');

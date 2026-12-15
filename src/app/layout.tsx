@@ -1,5 +1,7 @@
 import { BrandingProvider } from '@/components/BrandingProvider';
 import { getBranding } from '@/lib/branding-server';
+import { BASE_YANDEX_VERIFICATIONS, buildCanonicalUrl, normalizeSiteUrl, safeJsonLd } from '@/lib/seo';
+import { getSeoSettings } from '@/lib/seo-server';
 export const dynamic = 'force-dynamic';
 import type { Metadata, Viewport } from "next";
 import Script from "next/script";
@@ -12,48 +14,87 @@ export const viewport: Viewport = {
   userScalable: false,
 };
 
-export const metadata: Metadata = {
-  metadataBase: new URL('https://podelam24.ru'),
-  title: "ПО ДЕЛАМ - Агрегатор заказов",
-  description: "Поиск работы и специалистов, подработки. Все для строительства и ремонта: мастер на час, грузчики и другие услуги.",
-  icons: {
-    icon: "/icon.png",
-    apple: "/icon.png",
-  },
-  verification: {
-    yandex: ["46cd23352c691aac", "b1d0ee1f0c0830e4"],
-  },
-  openGraph: {
-    title: "ПО ДЕЛАМ - Свежие заказы и работа",
-    description: "Агрегатор заказов по всем городам. Найди подработку, работу или крутых специалистов: мастер на час, грузчики, IT и многое другое.",
-    url: "https://podelam24.ru",
-    siteName: "ПО ДЕЛАМ",
-    images: [
-      {
-        url: "/preview-banner.jpg", // Сюда нужно будет положить широкую картинку 1200x630 в папку public
-        width: 1200,
-        height: 630,
-        alt: "Превью приложения ПО ДЕЛАМ",
-      },
-    ],
-    locale: "ru_RU",
-    type: "website",
-  },
-  twitter: {
-    card: "summary_large_image",
-    title: "ПО ДЕЛАМ - Свежие заказы и работа",
-    description: "Агрегатор заказов по всем городам. Найди подработку, работу или крутых специалистов.",
-    images: ["/preview-banner.jpg"],
-  },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const [brand, seo] = await Promise.all([getBranding(), getSeoSettings()]);
+  const siteUrl = normalizeSiteUrl();
+  const title = seo.seoTitle || `${brand.name} - ${brand.tagline || 'Агрегатор заказов'}`;
+  const description = seo.seoDescription || brand.description || "Поиск работы и специалистов, подработки. Все для строительства и ремонта: мастер на час, грузчики и другие услуги.";
+  const yandexCodes = Array.from(new Set([...BASE_YANDEX_VERIFICATIONS, ...(seo.yandexVerification ? [seo.yandexVerification] : [])]));
+  const previewImage = brand.heroImageUrl || "/preview-banner.jpg";
+
+  return {
+    metadataBase: new URL(siteUrl),
+    title,
+    description,
+    ...(seo.keywords ? { keywords: seo.keywords.split(',').map((item) => item.trim()).filter(Boolean) } : {}),
+    alternates: {
+      canonical: buildCanonicalUrl(siteUrl, '/login'),
+    },
+    icons: {
+      icon: "/icon.png",
+      apple: "/icon.png",
+    },
+    verification: {
+      yandex: yandexCodes,
+      ...(seo.googleVerification ? { google: seo.googleVerification } : {}),
+    },
+    openGraph: {
+      title,
+      description,
+      url: siteUrl,
+      siteName: brand.name || "ПО ДЕЛАМ",
+      images: [
+        {
+          url: previewImage,
+          width: 1200,
+          height: 630,
+          alt: `Превью приложения ${brand.name || 'ПО ДЕЛАМ'}`,
+        },
+      ],
+      locale: "ru_RU",
+      type: "website",
+    },
+    twitter: {
+      card: "summary_large_image",
+      title,
+      description,
+      images: [previewImage],
+    },
+  };
+}
 
 export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
-  const brand = await getBranding();
+  const [brand, seo] = await Promise.all([getBranding(), getSeoSettings()]);
+  const siteUrl = normalizeSiteUrl();
   const rgb = [1, 3, 5].map(i => parseInt(brand.accent.slice(i, i + 2), 16)).join(' ');
+  const organizationJsonLd = {
+    '@context': 'https://schema.org',
+    '@type': 'Organization',
+    name: brand.name || 'ПО ДЕЛАМ',
+    url: siteUrl,
+    logo: `${siteUrl}${brand.logoUrl || '/icon.png'}`,
+    description: seo.seoDescription || brand.description,
+    ...(brand.supportEmail ? { email: brand.supportEmail } : {}),
+  };
+  const faqJsonLd = seo.faqItems.length > 0
+    ? {
+        '@context': 'https://schema.org',
+        '@type': 'FAQPage',
+        mainEntity: seo.faqItems.map((item) => ({
+          '@type': 'Question',
+          name: item.question,
+          acceptedAnswer: {
+            '@type': 'Answer',
+            text: item.answer,
+          },
+        })),
+      }
+    : null;
+
   return (
     <html lang="ru" style={{ "--accent-rgb": rgb } as React.CSSProperties}>
       <head>
@@ -63,8 +104,27 @@ export default async function RootLayout({
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
         <Script src="https://st.max.ru/js/max-web-app.js" strategy="beforeInteractive" />
+        <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: safeJsonLd(organizationJsonLd) }} />
+        {faqJsonLd && (
+          <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: safeJsonLd(faqJsonLd) }} />
+        )}
       </head>
-      <body className="bg-[#efefef] text-black antialiased"><BrandingProvider value={brand}>{children}</BrandingProvider></body>
+      <body className="bg-[#efefef] text-black antialiased">
+        <BrandingProvider value={brand}>{children}</BrandingProvider>
+        {seo.yandexMetrikaId && (
+          <Script id="yandex-metrika" strategy="afterInteractive">
+            {`(function(m,e,t,r,i,k,a){m[i]=m[i]||function(){(m[i].a=m[i].a||[]).push(arguments)};m[i].l=1*new Date();for(var j=0;j<document.scripts.length;j++){if(document.scripts[j].src===r){return;}}k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)})(window,document,"script","https://mc.yandex.ru/metrika/tag.js","ym");ym(${seo.yandexMetrikaId},"init",{clickmap:true,trackLinks:true,accurateTrackBounce:true});`}
+          </Script>
+        )}
+        {seo.ga4Id && (
+          <>
+            <Script src={`https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(seo.ga4Id)}`} strategy="afterInteractive" />
+            <Script id="google-analytics-4" strategy="afterInteractive">
+              {`window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config',${JSON.stringify(seo.ga4Id)});`}
+            </Script>
+          </>
+        )}
+      </body>
     </html>
   );
 }

@@ -1,6 +1,19 @@
+import type { Metadata } from 'next';
 import { getBranding } from '@/lib/branding-server';
 import Link from 'next/link';
 import { getLegalConfig } from '@/lib/legal';
+import { buildCanonicalUrl, normalizeSiteUrl } from '@/lib/seo';
+
+export async function generateMetadata(): Promise<Metadata> {
+  const brand = await getBranding();
+  return {
+    title: `Поддержка — ${brand.name}`,
+    description: `Служба поддержки ${brand.name}: вопросы по работе сервиса, подпискам и удалению контактов.`,
+    alternates: {
+      canonical: buildCanonicalUrl(normalizeSiteUrl(), '/support'),
+    },
+  };
+}
 
 export default async function SupportPage() {
   const email = (await getBranding()).supportEmail || getLegalConfig().supportEmail;
