@@ -1,5 +1,35 @@
+import type { Metadata } from 'next';
 import { LegalPage } from '@/components/legal/LegalPage';
+import { getBranding } from '@/lib/branding-server';
 import { getLegalConfig } from '@/lib/legal';
+import { buildCanonicalUrl, buildPublicPageSeoMeta, normalizeSiteUrl } from '@/lib/seo';
+
+export async function generateMetadata(): Promise<Metadata> {
+  const brand = await getBranding();
+  const siteUrl = normalizeSiteUrl();
+  const canonical = buildCanonicalUrl(siteUrl, '/legal/privacy');
+  const { title, description } = buildPublicPageSeoMeta('privacy', brand.name);
+  return {
+    title,
+    description,
+    alternates: {
+      canonical,
+    },
+    openGraph: {
+      title,
+      description,
+      url: canonical,
+      siteName: brand.name || 'По Делам',
+      locale: 'ru_RU',
+      type: 'website',
+    },
+    twitter: {
+      card: 'summary_large_image',
+      title,
+      description,
+    },
+  };
+}
 
 export default function PrivacyPage() {
   const c = getLegalConfig();

@@ -267,3 +267,121 @@ export function evaluateSeoAudit(params: {
 export function safeJsonLd(value: unknown): string {
   return JSON.stringify(value).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
 }
+
+export function resolveYandexMetrikaId(seoMetrikaId?: string | null, envMetrikaId?: string | null): string {
+  const fromSeo = cleanLine(seoMetrikaId, 16);
+  if (YANDEX_METRIKA_PATTERN.test(fromSeo)) return fromSeo;
+  const fromEnv = cleanLine(envMetrikaId ?? process.env.NEXT_PUBLIC_YANDEX_METRIKA_ID, 16);
+  if (YANDEX_METRIKA_PATTERN.test(fromEnv)) return fromEnv;
+  return '';
+}
+
+function clampByWords(text: string, maxLen: number): string {
+  const cleaned = cleanLine(text, maxLen + 40);
+  if (cleaned.length <= maxLen) return cleaned;
+  const sliced = cleaned.slice(0, maxLen).replace(/[\s,;:\-—]+[^\s]*$/, '').trim();
+  return (sliced || cleaned.slice(0, maxLen).trim()).replace(/[\s,;:\-—]+$/, '');
+}
+
+function formatCategorySlugFallback(slug: string): string {
+  const normalized = slug.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!normalized) return 'Услуги';
+  return normalized.charAt(0).toUpperCase() + normalized.slice(1);
+}
+
+export function buildDefaultSeoTitle(brandName?: string | null, tagline?: string | null): string {
+  const name = cleanLine(brandName, 36) || 'По Делам';
+  const tag = cleanLine(tagline, 48) || 'Ваш агрегатор заказов';
+  const base = `${name} — ${tag}`;
+  if (base.length >= 45 && base.length <= 70) return base;
+  if (base.length < 45) {
+    const extended = `${base} для мастеров и специалистов`;
+    if (extended.length <= 70) return extended;
+    const shorter = `${base} для мастеров и заказчиков`;
+    if (shorter.length <= 70) return shorter;
+    return clampByWords(extended, 70);
+  }
+  return clampByWords(base, 70);
+}
+
+export function buildDefaultSeoDescription(brandName?: string | null, brandDescription?: string | null): string {
+  const name = cleanLine(brandName, 36) || 'По Делам';
+  const desc = cleanLine(brandDescription, 220);
+  if (desc.length >= 120 && desc.length <= 160) return desc;
+  const fallback = `${name} — агрегатор свежих заказов и подработок: ремонт, строительство, грузчики, мастер на час и другие услуги без посредников на podelam24.ru.`;
+  if (!desc) return clampByWords(fallback, 160);
+  if (desc.length > 160) {
+    const trimmed = clampByWords(desc, 159);
+    return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+  }
+  const sentence = /[.!?]$/.test(desc) ? desc : `${desc}.`;
+  const combined = `${sentence} Агрегатор ${name}: свежие заявки, контакты заказчиков и уведомления без посредников.`;
+  if (combined.length >= 120 && combined.length <= 160) return combined;
+  if (combined.length > 160) {
+    const trimmed = clampByWords(combined, 159);
+    return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+  }
+  return clampByWords(fallback, 160);
+}
+
+export function buildCategorySeoMeta(params: {
+  brandName?: string | null;
+  categoryName?: string | null;
+  categorySlug: string;
+}): { title: string; description: string } {
+  const name = cleanLine(params.brandName, 28) || 'По Делам';
+  const label = cleanLine(params.categoryName, 40) || formatCategorySlugFallback(params.categorySlug);
+
+  const titleCandidates = [
+    `${label}: свежие заказы для мастеров и специалистов — ${name}`,
+    `${label}: свежие заказы для мастеров — ${name}`,
+    `${label}: актуальные заказы и заявки — ${name}`,
+    `${label} — заказы и заявки на ${name}`,
+  ];
+  const title = titleCandidates.find((candidate) => candidate.length >= 45 && candidate.length <= 70)
+    || clampByWords(titleCandidates[1], 70);
+
+  const descCandidates = [
+    `Актуальные заказы и заявки в категории «${label}» на ${name}: быстрый доступ к контактам заказчиков, удобный фильтр и уведомления без посредников.`,
+    `Актуальные заказы в категории «${label}» на ${name}: быстрый доступ к контактам заказчиков, удобный фильтр и мгновенные уведомления.`,
+    `Заказы в категории «${label}» на ${name}: свежие заявки, контакты заказчиков и уведомления для исполнителей.`,
+  ];
+  let description = descCandidates.find((candidate) => candidate.length >= 120 && candidate.length <= 160)
+    || clampByWords(descCandidates[0], 159);
+  if (!/[.!?]$/.test(description)) description = `${description}.`;
+
+  return { title, description };
+}
+
+export type PublicStaticPageKey = 'support' | 'offer' | 'privacy' | 'consent';
+
+export function buildPublicPageSeoMeta(
+  page: PublicStaticPageKey,
+  brandName?: string | null,
+): { title: string; description: string } {
+  const name = cleanLine(brandName, 28) || 'По Делам';
+  const templates: Record<PublicStaticPageKey, { title: string; description: string }> = {
+    support: {
+      title: `Поддержка пользователей и помощь по сервису — ${name}`,
+      description: `Служба поддержки ${name}: помощь по работе сервиса заказов, подпискам, оплате, возвратам и удалению контактов. Быстрая связь со специалистами.`,
+    },
+    offer: {
+      title: `Публичная оферта на оказание услуг сервиса — ${name}`,
+      description: `Публичная оферта сервиса ${name}: условия договора оказания информационных услуг, порядок доступа к заявкам, оплаты, возвратов и реквизиты.`,
+    },
+    privacy: {
+      title: `Политика конфиденциальности и обработки данных — ${name}`,
+      description: `Политика конфиденциальности сервиса ${name}: состав и цели обработки персональных данных, меры защиты информации, хранение и права пользователей.`,
+    },
+    consent: {
+      title: `Согласие на обработку персональных данных — ${name}`,
+      description: `Согласие на обработку персональных данных пользователей сервиса ${name}: перечень сведений, разрешённые действия, цели, сроки и порядок отзыва.`,
+    },
+  };
+
+  const raw = templates[page];
+  const title = raw.title.length <= 70 ? raw.title : clampByWords(raw.title, 70);
+  let description = raw.description.length <= 160 ? raw.description : clampByWords(raw.description, 159);
+  if (!/[.!?]$/.test(description)) description = `${description}.`;
+  return { title, description };
+}

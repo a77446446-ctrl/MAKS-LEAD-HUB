@@ -278,3 +278,43 @@ test('админ-API SEO предупреждает при отправке Inde
     else process.env.NEXT_PUBLIC_APP_URL = prev;
   }
 });
+
+test('все публичные страницы и категории получают уникальные Title (45–70) и Description (120–160)', () => {
+  const pages = [
+    {
+      key: 'login',
+      title: seo.buildDefaultSeoTitle('По Делам', 'Ваш агрегатор заказов'),
+      description: seo.buildDefaultSeoDescription('По Делам', 'Получайте свежие заявки на ремонт, строительство и бытовые услуги.'),
+    },
+    { key: 'support', ...seo.buildPublicPageSeoMeta('support', 'По Делам') },
+    { key: 'offer', ...seo.buildPublicPageSeoMeta('offer', 'По Делам') },
+    { key: 'privacy', ...seo.buildPublicPageSeoMeta('privacy', 'По Делам') },
+    { key: 'consent', ...seo.buildPublicPageSeoMeta('consent', 'По Делам') },
+    { key: 'cat-global_pro', ...seo.buildCategorySeoMeta({ brandName: 'По Делам', categorySlug: 'global_pro' }) },
+    { key: 'cat-other', ...seo.buildCategorySeoMeta({ brandName: 'По Делам', categoryName: 'Другое', categorySlug: 'other' }) },
+  ];
+
+  const titles = new Set();
+  const descriptions = new Set();
+
+  for (const page of pages) {
+    assert.ok(
+      page.title.length >= 45 && page.title.length <= 70,
+      `Title для ${page.key} вне диапазона 45–70 (${page.title.length}): ${page.title}`,
+    );
+    assert.ok(
+      page.description.length >= 120 && page.description.length <= 160,
+      `Description для ${page.key} вне диапазона 120–160 (${page.description.length}): ${page.description}`,
+    );
+    assert.ok(!titles.has(page.title), `Дубликат Title для ${page.key}: ${page.title}`);
+    assert.ok(!descriptions.has(page.description), `Дубликат Description для ${page.key}: ${page.description}`);
+    titles.add(page.title);
+    descriptions.add(page.description);
+  }
+});
+
+test('resolveYandexMetrikaId выбирает валидный номер из настроек или переменной окружения', () => {
+  assert.equal(seo.resolveYandexMetrikaId('98765432', '11111111'), '98765432');
+  assert.equal(seo.resolveYandexMetrikaId('', '12345678'), '12345678');
+  assert.equal(seo.resolveYandexMetrikaId('bad-id', 'also-bad'), '');
+});

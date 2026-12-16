@@ -6,6 +6,8 @@ import type { Branding } from '@/lib/branding';
 import {
   DEFAULT_SEO_SETTINGS,
   DEFAULT_SITE_URL,
+  buildDefaultSeoDescription,
+  buildDefaultSeoTitle,
   evaluateSeoAudit,
   parseSeoSettings,
   type SeoSettings,
@@ -20,8 +22,8 @@ interface SeoApiPayload {
   error?: string;
 }
 
-export function SeoSettingsSection({ brand }: { brand: Branding }) {
-  const [open, setOpen] = useState(false);
+export function SeoSettingsSection({ brand, standalone = false }: { brand: Branding; standalone?: boolean }) {
+  const [open, setOpen] = useState(standalone);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [sendingIndexNow, setSendingIndexNow] = useState(false);
@@ -59,18 +61,21 @@ export function SeoSettingsSection({ brand }: { brand: Branding }) {
 
   const hasChanges = JSON.stringify(draft) !== JSON.stringify(saved);
 
+  const fallbackTitle = buildDefaultSeoTitle(brand.name, brand.tagline);
+  const fallbackDescription = buildDefaultSeoDescription(brand.name, brand.description);
+
   const audit = useMemo(
     () =>
       evaluateSeoAudit({
         seo: draft,
-        fallbackTitle: `${brand.name} - ${brand.tagline || 'Агрегатор заказов'}`,
-        fallbackDescription: brand.description,
+        fallbackTitle,
+        fallbackDescription,
         bodyText: `${brand.description} ${brand.welcomeText}`.trim(),
         hasCoverImage: true,
         activeCategoriesCount,
         siteUrl,
       }),
-    [draft, brand.name, brand.tagline, brand.description, brand.welcomeText, activeCategoriesCount, siteUrl],
+    [draft, fallbackTitle, fallbackDescription, brand.description, brand.welcomeText, activeCategoriesCount, siteUrl],
   );
 
   async function handleSave(event: FormEvent) {
@@ -162,31 +167,33 @@ export function SeoSettingsSection({ brand }: { brand: Branding }) {
     setMessage('');
   }
 
-  const effectiveTitleLength = (draft.seoTitle || `${brand.name} - ${brand.tagline || 'Агрегатор заказов'}`).trim().length;
-  const effectiveDescLength = (draft.seoDescription || brand.description || '').trim().length;
+  const effectiveTitleLength = (draft.seoTitle || fallbackTitle).trim().length;
+  const effectiveDescLength = (draft.seoDescription || fallbackDescription).trim().length;
 
   return (
-    <section aria-label="Поисковое продвижение (SEO)" className="mt-8 rounded-2xl border border-zinc-800 bg-zinc-900">
-      <button
-        type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        aria-expanded={open}
-        className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left transition-colors hover:bg-zinc-800/60"
-      >
-        <div>
-          <h2 className="text-base font-black text-white sm:text-lg">Поисковое продвижение (SEO)</h2>
-          <p className="mt-1 text-xs text-zinc-400">
-            Заголовки, описание, коды Яндекс и Google, быстрый обход IndexNow и аудит готовности ({audit.score} из {audit.total})
-          </p>
-        </div>
-        <span className="flex shrink-0 items-center gap-2 text-xs font-bold uppercase text-zinc-300">
-          <span>{open ? 'Свернуть' : 'Открыть'}</span>
-          {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-        </span>
-      </button>
+    <section aria-label="Поисковое продвижение (SEO)" className={standalone ? 'rounded-2xl border border-zinc-800 bg-zinc-900' : 'mt-8 rounded-2xl border border-zinc-800 bg-zinc-900'}>
+      {!standalone && (
+        <button
+          type="button"
+          onClick={() => setOpen((prev) => !prev)}
+          aria-expanded={open}
+          className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left transition-colors hover:bg-zinc-800/60"
+        >
+          <div>
+            <h2 className="text-base font-black text-white sm:text-lg">Поисковое продвижение (SEO)</h2>
+            <p className="mt-1 text-xs text-zinc-400">
+              Заголовки, описание, коды Яндекс и Google, быстрый обход IndexNow и аудит готовности ({audit.score} из {audit.total})
+            </p>
+          </div>
+          <span className="flex shrink-0 items-center gap-2 text-xs font-bold uppercase text-zinc-300">
+            <span>{open ? 'Свернуть' : 'Открыть'}</span>
+            {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+          </span>
+        </button>
+      )}
 
-      {open && (
-        <div className="border-t border-zinc-800 p-5">
+      {(standalone || open) && (
+        <div className={standalone ? 'p-5' : 'border-t border-zinc-800 p-5'}>
           {loading && <p role="status" className="mb-4 text-sm text-zinc-400">Загружаем настройки SEO…</p>}
           {error && <p role="alert" className="mb-4 rounded-xl border border-red-500 bg-red-950 p-3 text-sm text-red-100">{error}</p>}
           {message && <p role="status" className="mb-4 rounded-xl border border-green-600 bg-green-950 p-3 text-sm text-green-100">{message}</p>}

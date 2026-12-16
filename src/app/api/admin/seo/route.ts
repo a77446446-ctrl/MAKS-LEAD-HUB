@@ -4,7 +4,12 @@ import { readBoundedJson } from '@/lib/bounded-json';
 import { isSameAppOrigin } from '@/lib/same-app-origin';
 import { prisma } from '@/lib/prisma';
 import { getBranding } from '@/lib/branding-server';
-import { evaluateSeoAudit, normalizeSiteUrl } from '@/lib/seo';
+import {
+  buildDefaultSeoDescription,
+  buildDefaultSeoTitle,
+  evaluateSeoAudit,
+  normalizeSiteUrl,
+} from '@/lib/seo';
 import { collectPublicSeoUrls, getSeoSettings, notifyIndexNowInBackground, saveSeoSettings } from '@/lib/seo-server';
 import { submitIndexNow } from '@/lib/indexnow';
 
@@ -22,8 +27,8 @@ async function buildSeoPayload() {
   const siteUrl = normalizeSiteUrl();
   const audit = evaluateSeoAudit({
     seo,
-    fallbackTitle: `${brand.name} - ${brand.tagline || 'Агрегатор заказов'}`,
-    fallbackDescription: brand.description,
+    fallbackTitle: buildDefaultSeoTitle(brand.name, brand.tagline),
+    fallbackDescription: buildDefaultSeoDescription(brand.name, brand.description),
     bodyText: `${brand.description} ${brand.welcomeText}`.trim(),
     hasCoverImage: true,
     activeCategoriesCount,

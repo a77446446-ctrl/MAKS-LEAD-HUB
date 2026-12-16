@@ -1,6 +1,13 @@
 import { BrandingProvider } from '@/components/BrandingProvider';
 import { getBranding } from '@/lib/branding-server';
-import { BASE_YANDEX_VERIFICATIONS, buildCanonicalUrl, normalizeSiteUrl, safeJsonLd } from '@/lib/seo';
+import {
+  BASE_YANDEX_VERIFICATIONS,
+  buildDefaultSeoDescription,
+  buildDefaultSeoTitle,
+  normalizeSiteUrl,
+  resolveYandexMetrikaId,
+  safeJsonLd,
+} from '@/lib/seo';
 import { getSeoSettings } from '@/lib/seo-server';
 export const dynamic = 'force-dynamic';
 import type { Metadata, Viewport } from "next";
@@ -17,8 +24,8 @@ export const viewport: Viewport = {
 export async function generateMetadata(): Promise<Metadata> {
   const [brand, seo] = await Promise.all([getBranding(), getSeoSettings()]);
   const siteUrl = normalizeSiteUrl();
-  const title = seo.seoTitle || `${brand.name} - ${brand.tagline || 'Агрегатор заказов'}`;
-  const description = seo.seoDescription || brand.description || "Поиск работы и специалистов, подработки. Все для строительства и ремонта: мастер на час, грузчики и другие услуги.";
+  const title = seo.seoTitle || buildDefaultSeoTitle(brand.name, brand.tagline);
+  const description = seo.seoDescription || buildDefaultSeoDescription(brand.name, brand.description);
   const yandexCodes = Array.from(new Set([...BASE_YANDEX_VERIFICATIONS, ...(seo.yandexVerification ? [seo.yandexVerification] : [])]));
   const previewImage = brand.heroImageUrl || "/preview-banner.jpg";
 
@@ -27,9 +34,6 @@ export async function generateMetadata(): Promise<Metadata> {
     title,
     description,
     ...(seo.keywords ? { keywords: seo.keywords.split(',').map((item) => item.trim()).filter(Boolean) } : {}),
-    alternates: {
-      canonical: buildCanonicalUrl(siteUrl, '/login'),
-    },
     icons: {
       icon: "/icon.png",
       apple: "/icon.png",
@@ -70,6 +74,7 @@ export default async function RootLayout({
 }) {
   const [brand, seo] = await Promise.all([getBranding(), getSeoSettings()]);
   const siteUrl = normalizeSiteUrl();
+  const yandexMetrikaId = resolveYandexMetrikaId(seo.yandexMetrikaId);
   const rgb = [1, 3, 5].map(i => parseInt(brand.accent.slice(i, i + 2), 16)).join(' ');
   const organizationJsonLd = {
     '@context': 'https://schema.org',
@@ -111,10 +116,21 @@ export default async function RootLayout({
       </head>
       <body className="bg-[#efefef] text-black antialiased">
         <BrandingProvider value={brand}>{children}</BrandingProvider>
-        {seo.yandexMetrikaId && (
-          <Script id="yandex-metrika" strategy="afterInteractive">
-            {`(function(m,e,t,r,i,k,a){m[i]=m[i]||function(){(m[i].a=m[i].a||[]).push(arguments)};m[i].l=1*new Date();for(var j=0;j<document.scripts.length;j++){if(document.scripts[j].src===r){return;}}k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)})(window,document,"script","https://mc.yandex.ru/metrika/tag.js","ym");ym(${seo.yandexMetrikaId},"init",{clickmap:true,trackLinks:true,accurateTrackBounce:true});`}
-          </Script>
+        {yandexMetrikaId && (
+          <>
+            <Script id="yandex-metrika" strategy="afterInteractive">
+              {`(function(m,e,t,r,i,k,a){m[i]=m[i]||function(){(m[i].a=m[i].a||[]).push(arguments)};m[i].l=1*new Date();for(var j=0;j<document.scripts.length;j++){if(document.scripts[j].src===r){return;}}k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)})(window,document,"script","https://mc.yandex.ru/metrika/tag.js","ym");ym(${yandexMetrikaId},"init",{clickmap:true,trackLinks:true,accurateTrackBounce:true});`}
+            </Script>
+            <noscript>
+              <div>
+                <img
+                  src={`https://mc.yandex.ru/watch/${yandexMetrikaId}`}
+                  style={{ position: 'absolute', left: '-9999px' }}
+                  alt=""
+                />
+              </div>
+            </noscript>
+          </>
         )}
         {seo.ga4Id && (
           <>

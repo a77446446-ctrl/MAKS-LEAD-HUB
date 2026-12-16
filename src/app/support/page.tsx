@@ -2,15 +2,31 @@ import type { Metadata } from 'next';
 import { getBranding } from '@/lib/branding-server';
 import Link from 'next/link';
 import { getLegalConfig } from '@/lib/legal';
-import { buildCanonicalUrl, normalizeSiteUrl } from '@/lib/seo';
+import { buildCanonicalUrl, buildPublicPageSeoMeta, normalizeSiteUrl } from '@/lib/seo';
 
 export async function generateMetadata(): Promise<Metadata> {
   const brand = await getBranding();
+  const siteUrl = normalizeSiteUrl();
+  const canonical = buildCanonicalUrl(siteUrl, '/support');
+  const { title, description } = buildPublicPageSeoMeta('support', brand.name);
   return {
-    title: `Поддержка — ${brand.name}`,
-    description: `Служба поддержки ${brand.name}: вопросы по работе сервиса, подпискам и удалению контактов.`,
+    title,
+    description,
     alternates: {
-      canonical: buildCanonicalUrl(normalizeSiteUrl(), '/support'),
+      canonical,
+    },
+    openGraph: {
+      title,
+      description,
+      url: canonical,
+      siteName: brand.name || 'По Делам',
+      locale: 'ru_RU',
+      type: 'website',
+    },
+    twitter: {
+      card: 'summary_large_image',
+      title,
+      description,
     },
   };
 }

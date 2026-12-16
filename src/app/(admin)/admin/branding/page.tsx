@@ -6,7 +6,6 @@ import { useRouter } from 'next/navigation';
 import { BrandingProvider, useBranding } from '@/components/BrandingProvider';
 import { Logo } from '@/components/Logo';
 import { DEFAULT_BRANDING, parseBranding, type Branding } from '@/lib/branding';
-import { SeoSettingsSection } from './SeoSettingsSection';
 
 const fields: Array<{ key: keyof Branding; label: string; max: number }> = [
   { key: 'name', label: 'Название продукта', max: 60 },
@@ -199,6 +198,5 @@ export default function BrandingPage() {
         </BrandingProvider>
       </section>
     </div>
-    <SeoSettingsSection brand={draft} />
   </div>;
 }
