@@ -60,3 +60,26 @@ test('режим Целевые требует реального совпаде
   assert.match(ai, /category: categoryMatch\.categorySlug/);
   assert.match(ai, /categoryMatched: categoryMatch\.matched/);
 });
+
+test('главная профессия в заголовке побеждает упоминания транспорта внизу текста и авто не цепляет автобус', () => {
+  const rules = [
+    { slug: 'drivers', name: 'Водители', plusKeywords: 'водител, авто, категория b', minusKeywords: '' },
+    { slug: 'warehouse', name: 'Склад', plusKeywords: 'комплектовщик, кладовщик, упаковщик', minusKeywords: '' },
+  ];
+  const postWithHeadline = [
+    'Требуется комплектовщик на теплый склад!',
+    'Смена 4800 руб, выплаты каждую неделю.',
+    'Бесплатный автобус: наш водитель забирает сотрудников от метро на корпоративном авто.',
+  ].join('\n');
+  assert.equal(classifyLeadCategory(postWithHeadline, rules).categorySlug, 'warehouse');
+
+  const onlyBusMention = 'Требуется комплектовщик на автоматический склад, бесплатный автобус от общежития';
+  assert.equal(
+    classifyLeadCategory(onlyBusMention, [{ slug: 'drivers', name: 'Водители', plusKeywords: 'авто', minusKeywords: '' }]).matched,
+    false,
+  );
+  assert.equal(
+    classifyLeadCategory('Курьер на личном автомобиле', [{ slug: 'drivers', name: 'Водители', plusKeywords: 'авто', minusKeywords: '' }]).categorySlug,
+    'drivers',
+  );
+});

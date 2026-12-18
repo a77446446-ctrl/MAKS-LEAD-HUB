@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from parser_media import MessagePhotos, DOM_SCRIPT, image_mime
+from parser_media import MessagePhotos, DOM_SCRIPT, image_mime, message_photo_skip_hashes
 
 
 def fixture_png():
@@ -79,15 +79,20 @@ class PhotoTests(unittest.TestCase):
             page.unroute_all(behavior='wait')
             page.goto('about:blank')
 
-    def test_lazy_max_album_loads_after_scroll_and_incomplete_album_is_not_saved(self):
+    def test_lazy_max_album_loads_after_scroll_and_keeps_loaded_subset_on_partial_failure(self):
         html = Path(__file__).with_name('fixtures').joinpath('max-lazy-photos.html').read_text(encoding='utf-8')
         png = fixture_png()
-        with tempfile.TemporaryDirectory(prefix='smart-leads-photos-') as root, patch.dict(os.environ, {'PARSER_CAPTURE_PHOTOS': '1', 'LEAD_MEDIA_DIR': root}):
-            for failed in (False, True):
-                with self.subTest(failed=failed), self._page(viewport={'width': 1100, 'height': 600}) as page:
+        with tempfile.TemporaryDirectory(prefix='smart-leads-photos-') as root, patch.dict(
+            os.environ,
+            {'PARSER_CAPTURE_PHOTOS': '1', 'LEAD_MEDIA_DIR': root, 'PARSER_PHOTO_WAIT_MS': '1200'},
+        ):
+            for mode in ('all', 'partial', 'none'):
+                with self.subTest(mode=mode), self._page(viewport={'width': 1100, 'height': 600}) as page:
                     collector = MessagePhotos(page)
                     def respond(route):
-                        if failed and route.request.url.endswith('/2.png'):
+                        if mode == 'partial' and route.request.url.endswith('/2.png'):
+                            route.abort()
+                        elif mode == 'none' and route.request.url.endswith('.png'):
                             route.abort()
                         elif route.request.url.endswith('.png'):
                             route.fulfill(status=200, content_type='image/png', body=png)
@@ -101,11 +106,15 @@ class PhotoTests(unittest.TestCase):
                     collector.enrich(messages)
                     self.assertEqual([message['text'] for message in messages], original)
                     self.assertNotIn('photos', messages[1])
-                    if failed:
+                    if mode == 'none':
                         self.assertNotIn('photos', messages[0])
                         self.assertIn('после прокрутки', messages[0]['photoError'])
                         self.assertEqual(messages[0]['photoReport']['saved'], 0)
                         self.assertEqual(messages[0]['photoReport']['errors'], 1)
+                    elif mode == 'partial':
+                        self.assertEqual(len(messages[0]['photos']), 2)
+                        self.assertNotIn('photoError', messages[0])
+                        self.assertEqual(messages[0]['photoReport'], {'enabled': True, 'messages': 2, 'found': 2, 'saved': 2, 'errors': 0})
                     else:
                         self.assertEqual(len(messages[0]['photos']), 3)
                         self.assertEqual(messages[0]['photoReport'], {'enabled': True, 'messages': 2, 'found': 3, 'saved': 3, 'errors': 0})
@@ -576,7 +585,10 @@ class PhotoTests(unittest.TestCase):
         big_png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('!2I5B', w, h, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b'')
         big_data_url = 'data:image/png;base64,' + base64.b64encode(big_png).decode('ascii')
         self.assertGreater(len(big_data_url), 2048)
-        with tempfile.TemporaryDirectory(prefix='smart-leads-bigdata-') as root, patch.dict(os.environ, {'PARSER_CAPTURE_PHOTOS': '1', 'LEAD_MEDIA_DIR': root}):
+        with tempfile.TemporaryDirectory(prefix='smart-leads-bigdata-') as root, patch.dict(
+            os.environ,
+            {'PARSER_CAPTURE_PHOTOS': '1', 'LEAD_MEDIA_DIR': root, 'PARSER_PHOTO_WAIT_MS': '1000'},
+        ):
             with self._page(viewport={'width': 1100, 'height': 600}) as page:
                 collector = MessagePhotos(page)
                 html = f'''<style>
@@ -606,6 +618,65 @@ class PhotoTests(unittest.TestCase):
                 self.assertEqual(len(messages[0].get('photos', [])), 1)
                 self.assertIn('can=1', messages[1].get('photoError', ''))
                 self.assertIn('sib=0', messages[1].get('photoError', ''))
+
+    def test_skip_hashes_bypass_already_processed_messages_and_sibling_bg_does_not_stall(self):
+        png = fixture_png()
+        old_text = 'Старое уже обработанное сообщение с фото'
+        new_text = 'Новое сообщение со слоем фона рядом с заглушкой'
+        skip_env = ','.join(message_photo_skip_hashes(old_text))
+        evaluated_texts = []
+        with tempfile.TemporaryDirectory(prefix='smart-leads-skip-') as root, patch.dict(
+            os.environ,
+            {
+                'PARSER_CAPTURE_PHOTOS': '1',
+                'LEAD_MEDIA_DIR': root,
+                'PARSER_SKIP_PHOTO_HASHES': skip_env,
+                'PARSER_PHOTO_WAIT_MS': '1000',
+            },
+        ):
+            with self._page(viewport={'width': 1100, 'height': 600}) as page:
+                collector = MessagePhotos(page)
+                html = f'''<style>
+                  .history .messageWrapper {{ margin-left: 300px; width: 420px; }}
+                  .media .tile {{ position: relative; width: 220px; height: 150px; }}
+                  .media .image-placeholder, .media .loaded-layer {{ position: absolute; inset: 0; width: 220px; height: 150px; }}
+                </style>
+                <div class="history">
+                  <div data-index="1"><div class="messageWrapper"><div class="bubbleContent">
+                    <div class="media"><div class="tile"><div class="image-placeholder"></div></div></div>
+                    <div class="text">{old_text}</div>
+                  </div></div></div>
+                  <div data-index="2"><div class="messageWrapper"><div class="bubbleContent">
+                    <div class="media"><div class="tile">
+                      <div class="image-placeholder"></div>
+                      <div class="loaded-layer" style="background-image: url('https://max.ru/bg-layer.png')"></div>
+                    </div></div>
+                    <div class="text">{new_text}</div>
+                  </div></div></div>
+                </div>'''
+                page.route('**/*', lambda route: route.fulfill(
+                    status=200,
+                    content_type='image/png' if route.request.url.endswith('.png') else 'text/html; charset=utf-8',
+                    body=png if route.request.url.endswith('.png') else html,
+                ))
+                page.goto('https://max.ru/skip-bg-fixture', wait_until='networkidle')
+                orig_eval = page.evaluate
+                def spy_eval(script, arg=None):
+                    if isinstance(arg, dict) and 'messages' in arg:
+                        evaluated_texts.extend(m.get('text') for m in arg['messages'])
+                    return orig_eval(script, arg) if arg is not None else orig_eval(script)
+                page.evaluate = spy_eval
+                messages = [
+                    {'text': old_text + '\n205\n17:01', 'domIndex': '1'},
+                    {'text': new_text, 'domIndex': '2', 'engagement': {'body': new_text}},
+                ]
+                collector.enrich(messages)
+                self.assertEqual(evaluated_texts, [new_text])
+                self.assertNotIn('photoError', messages[0])
+                self.assertNotIn('photos', messages[0])
+                self.assertNotIn('photoError', messages[1])
+                self.assertEqual(len(messages[1].get('photos', [])), 1)
+                self.assertEqual((Path(root) / 'staging' / messages[1]['photos'][0]['key']).read_bytes(), png)
 
 
 if __name__ == "__main__":

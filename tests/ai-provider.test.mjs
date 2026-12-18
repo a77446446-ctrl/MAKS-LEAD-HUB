@@ -145,3 +145,59 @@ test('анализатор отсекает резюме локально и п�
   assert.equal(callCount, 2);
   assert.match(analyzer.summary(), /запросов 2, разобрано 1, токенов модели по ответам: 150.*локальные правила/);
 });
+
+test('явный вердикт ИИ other не перезаписывается случайным плюс-словом из подвала объявления', async (context) => {
+  const aiChatCompletion = loadTs('src/lib/ai-chat-completion.ts', {});
+  const leadLocation = loadTs('src/lib/lead-location.ts', {});
+  const positionApi = loadTs('src/lib/position-api.ts', {
+    'server-only': {},
+    '@/lib/ai-chat-completion': aiChatCompletion,
+  });
+  const settings = new Map([
+    ['maks_ai_enabled', 'true'],
+    ['maks_ai_provider', 'deepseek'],
+    ['maks_ai_api_key', 'sk-deepseek-test'],
+  ]);
+  const { aiService } = loadTs('src/services/ai.ts', {
+    '@/lib/ai-analysis-settings': aiSettings,
+    '@/lib/ai-chat-completion': aiChatCompletion,
+    '@/lib/position-api': positionApi,
+    '@/lib/security/secret-mask': secretMask,
+    '@/lib/lead-category': leadCategory,
+    '@/lib/lead-title': leadTitle,
+    '@/lib/lead-content': leadContent,
+    '@/lib/lead-location': leadLocation,
+    '@/lib/lead-moderation': leadModeration,
+    '@/lib/redact-contact': redactContact,
+    '@/lib/prisma': {
+      prisma: {
+        setting: { findUnique: async ({ where }) => ({ value: settings.get(where.key) }) },
+        category: {
+          findMany: async () => [
+            { slug: 'drivers', name: 'Водители', active: true, plusKeywords: 'водител, авто', minusKeywords: '' },
+          ],
+        },
+      },
+    },
+  });
+
+  context.mock.method(globalThis, 'fetch', async () => Response.json({
+    choices: [{
+      message: {
+        content: JSON.stringify({
+          category: 'other',
+          title: 'Комплектовщик на склад',
+          isRelevant: true,
+          isSpam: false,
+          score: 88,
+          city: 'Москва',
+        }),
+      },
+    }],
+  }));
+
+  const text = 'Москва! Требуется комплектовщик на склад.\nУсловия: водитель корпоративного транспорта привозит от метро. Тел +79991234567';
+  const targeted = await aiService.processLead(text, 'targeted');
+  assert.equal(targeted.category, 'other');
+  assert.equal(targeted.categoryMatched, false);
+});

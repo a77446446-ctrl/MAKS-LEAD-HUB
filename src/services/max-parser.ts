@@ -2,6 +2,7 @@ import type { PhotoMessage } from '@/lib/lead-media';
 import { photoCaptureEnvironment, attachLeadPhotos, discardStagedPhotos, cleanupLeadMedia } from '@/services/lead-media';
 import { normalizeEngagement } from '@/lib/lead-engagement';
 import { spawn } from 'child_process';
+import { createHash } from 'crypto';
 import path from 'path';
 import { prisma } from '@/lib/prisma';
 import { acquireParserLease, refreshParserLease, releaseParserLease } from '@/lib/parser-lease';
@@ -370,7 +371,7 @@ async function enrichExistingLead(
   chatTitle: string,
   logs: LogEntry[],
 ): Promise<void> {
-  if (!message.photos?.length && !message.engagement) return;
+  if (!message.photos?.length && !message.engagement && !message.photoError) return;
   const existing = await withDbRetry(() => prisma.lead.findFirst({
     where: existingId
       ? { id: existingId, deletedAt: null }
@@ -385,6 +386,7 @@ async function enrichExistingLead(
     select: {
       id: true,
       sourceEngagement: true,
+      media: { where: { ready: true }, select: { id: true }, take: 1 },
       category: { select: { capturePhotos: true, showReactions: true } },
     },
   }));
@@ -408,11 +410,15 @@ async function enrichExistingLead(
       })).catch(() => {});
     }
   }
-  if (existing.category.capturePhotos && message.photos?.length) {
-    try {
-      await attachLeadPhotos(existing.id, message);
-    } catch {
-      pushLog(logs, `[${chatTitle}] Не удалось дополнить фото лида`, 'error');
+  if (existing.category.capturePhotos) {
+    if (message.photos?.length) {
+      try {
+        await attachLeadPhotos(existing.id, message);
+      } catch {
+        pushLog(logs, `[${chatTitle}] Не удалось дополнить фото лида`, 'error');
+      }
+    } else if (message.photoError && !existing.media?.length) {
+      pushLog(logs, `[${chatTitle}] Фото MAX: ${message.photoError}`, 'error');
     }
   }
 }
@@ -430,16 +436,13 @@ async function processMessage(
   try {
     if (message.photoReport) {
       const report = message.photoReport;
-      if (report.enabled || report.errors > 0) {
+      if (report.enabled && (report.found > 0 || report.saved > 0)) {
         pushLog(
           logs,
-          `[${chatTitle}] Фото MAX: сбор ${report.enabled ? 'включён' : 'выключен'}; сообщений: ${report.messages}; найдено: ${report.found}; сохранено: ${report.saved}; ошибок: ${report.errors}`,
-          report.errors > 0 ? 'error' : 'info',
+          `[${chatTitle}] Фото MAX: найдено: ${report.found}; сохранено: ${report.saved}`,
+          'info',
         );
       }
-    }
-    if (message.photoError) {
-      pushLog(logs, `[${chatTitle}] Фото MAX: ${message.photoError}`, 'error');
     }
     const original = message.text.replace(/\u0000/g, '').trim();
     stageOriginal = original;
@@ -567,8 +570,12 @@ async function processMessage(
       status: 'NEW',
     }, stableText));
     analyzer?.recordSaved?.(!processed?.analyzedByAi && Boolean(processed?.categoryMatched), !processed?.categoryMatched);
-    if (category.capturePhotos && message.photos?.length) {
-      try { await attachLeadPhotos(lead.id, message); } catch { pushLog(logs, "Не удалось сохранить фото лида"); }
+    if (category.capturePhotos) {
+      if (message.photos?.length) {
+        try { await attachLeadPhotos(lead.id, message); } catch { pushLog(logs, 'Не удалось сохранить фото лида', 'error'); }
+      } else if (message.photoError) {
+        pushLog(logs, `[${chatTitle}] Фото MAX: ${message.photoError}`, 'error');
+      }
     }
     return true;
   } catch (error) {
@@ -628,9 +635,56 @@ function failedWorker(chatUrl: string, status: WorkerStatus, error: unknown): Wo
   return { title: null, messages: [], source_chat: chatUrl, status, error: safeParserError(error) };
 }
 
+function shortTextHash(text: string): string {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized) return '';
+  return createHash('sha256').update(normalized, 'utf8').digest('hex').slice(0, 16);
+}
+
+async function collectSkipPhotoHashes(chatUrl: string): Promise<string> {
+  try {
+    const recentLeads = await prisma.lead.findMany({
+      where: { sourceChat: chatUrl },
+      orderBy: { createdAt: 'desc' },
+      take: 160,
+      select: {
+        rawText: true,
+        status: true,
+        moderationReason: true,
+        deletedAt: true,
+        category: { select: { capturePhotos: true } },
+        media: { where: { ready: true }, select: { id: true }, take: 1 },
+      },
+    });
+    const hashes = new Set<string>();
+    for (const row of recentLeads) {
+      const noPhotoNeeded = Boolean(row.deletedAt)
+        || row.status === 'SPAM'
+        || Boolean(row.moderationReason)
+        || !row.category.capturePhotos
+        || row.media.length > 0;
+      if (!noPhotoNeeded) continue;
+      for (const candidate of [row.rawText, cleanLeadText(row.rawText)]) {
+        const hash = shortTextHash(candidate);
+        if (hash && hashes.size < 260) hashes.add(hash);
+      }
+    }
+    return [...hashes].join(',');
+  } catch {
+    return '';
+  }
+}
+
 async function runPlaywrightParse(chatUrl: string, account: ParserAccount): Promise<WorkerResult> {
   const mediaEnv = await photoCaptureEnvironment();
-  if (mediaEnv.PARSER_CAPTURE_PHOTOS === "1") await cleanupLeadMedia().catch(() => console.error("[МЕДИА] Очистка временно недоступна"));
+  let skipPhotoHashes = '';
+  if (mediaEnv.PARSER_CAPTURE_PHOTOS === "1") {
+    const [, hashes] = await Promise.all([
+      cleanupLeadMedia().catch(() => console.error("[МЕДИА] Очистка временно недоступна")),
+      collectSkipPhotoHashes(chatUrl),
+    ]);
+    skipPhotoHashes = hashes;
+  }
   return new Promise((resolve) => {
     const scriptPath = path.join(process.cwd(), 'scripts', 'parser_worker.py');
     const sessionId = account.sessionFile.replace(/\.json$/i, '');
@@ -650,6 +704,7 @@ async function runPlaywrightParse(chatUrl: string, account: ParserAccount): Prom
       env: {
         ...process.env,
         ...mediaEnv,
+        ...(skipPhotoHashes ? { PARSER_SKIP_PHOTO_HASHES: skipPhotoHashes } : {}),
         PARSER_WORKER_TIMEOUT_MS: String(timeoutMs),
         PYTHONIOENCODING: 'utf-8',
         PARSER_PROXY_URL: account.proxyUrl || 'direct',

@@ -32,7 +32,7 @@ test('прокси сохраняется зашифрованно, а моби�
     read('src/app/api/admin/auth/proxy/route.ts'),
     read('src/app/(admin)/admin/settings/page.tsx'),
     read('src/lib/security/secret-mask.ts'),
-    read('src/app/(auth)/login/page.tsx'),
+    read('src/app/(auth)/login/LoginClient.tsx'),
     read('src/app/api/auth/max-link/route.ts'),
   ]);
   assert.match(draft, /encryptProxyUrl/);

@@ -1,6 +1,8 @@
 """Фотографии из уже загруженного MAX: отдельное дополнение к текстовому worker."""
 import base64
+import hashlib
 import os
+import re
 import time
 import uuid
 from pathlib import Path
@@ -10,6 +12,41 @@ MAX_BYTES = 5 * 1024 * 1024
 MAX_BATCH_BYTES = 20 * 1024 * 1024
 MAX_STAGING_BYTES = 64 * 1024 * 1024
 DOM_SCRIPT = Path(__file__).with_name("parser_photo_dom.js").read_text(encoding="utf-8")
+_UI_TAIL_RE = re.compile(
+    r"(?:\s+(?:разместить вакансию|разместить объявление|опубликовать объявление|подать объявление|предложить новость|оставить комментарий|написать комментарий|подробнее|(?:[01]?\d|2[0-3]):[0-5]\d|\d{1,7}(?:[.,]\d+)?\s*[kкmм]?))+$",
+    re.IGNORECASE,
+)
+
+
+def _norm_text(value):
+    return re.sub(r"\s+", " ", str(value or "")).strip()
+
+
+def message_photo_skip_hashes(text):
+    raw = str(text or "").replace("\x00", "").strip()
+    if not raw:
+        return set()
+    base = raw.split("\n\nКонтакты (ссылки): ", 1)[0].strip()
+    norm_raw = _norm_text(raw)
+    norm_base = _norm_text(base)
+    stripped = _UI_TAIL_RE.sub("", norm_base).strip()
+    variants = {v for v in (norm_raw, norm_base, stripped) if v}
+    return {hashlib.sha256(v.encode("utf-8")).hexdigest()[:16] for v in variants}
+
+
+def _parse_skip_hashes():
+    raw = os.environ.get("PARSER_SKIP_PHOTO_HASHES", "").strip()
+    if not raw:
+        return set()
+    return {token.strip() for token in raw.split(",") if len(token.strip()) == 16}
+
+
+def _per_message_wait_ms():
+    try:
+        val = int(os.environ.get("PARSER_PHOTO_WAIT_MS", "10000"))
+        return max(500, min(20000, val))
+    except Exception:
+        return 10000
 
 
 def image_mime(data):
@@ -124,7 +161,7 @@ class MessagePhotos:
             encoded = self.page.evaluate("""async ({url, limit}) => {
               if (!url.startsWith('blob:' + location.origin + '/')) return null;
               const controller = new AbortController();
-              const timer = setTimeout(() => controller.abort(), 3000);
+              const timer = setTimeout(() => controller.abort(), 5000);
               try {
                 const response = await fetch(url, {signal: controller.signal});
                 const blob = await response.blob();
@@ -149,7 +186,7 @@ class MessagePhotos:
         if url.startswith("https://") and hasattr(self.page, "evaluate"):
             try:
                 encoded = self.page.evaluate("""async ({url, limit}) => {
-                  for (const [credentials, timeoutMs] of [['omit', 2000], ['include', 1500]]) {
+                  for (const [credentials, timeoutMs] of [['omit', 4500], ['include', 3000]]) {
                     const controller = new AbortController();
                     const timer = setTimeout(() => controller.abort(), timeoutMs);
                     try {
@@ -265,28 +302,41 @@ class MessagePhotos:
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             usage = sum(file.stat().st_size for file in directory.iterdir() if file.is_file())
             total = 0
-            work_deadline = deadline(60)
+            work_deadline = deadline(90)
+            wait_ms = _per_message_wait_ms()
+            skip_hashes = _parse_skip_hashes()
             if hasattr(self.page, "locator"):
                 try:
                     self.page.evaluate("""() => {
-                      const scroller = document.querySelector('.history .scrollListScrollable');
+                      const history = document.querySelector('.history');
+                      const scroller = history?.querySelector('.scrollListScrollable')
+                        || history?.closest('.scrollListScrollable')
+                        || document.querySelector('.scrollListScrollable');
                       if (scroller) scroller.scrollTop = scroller.scrollHeight;
                     }""")
                 except Exception:
                     pass
             # Байты сохраняются до следующей прокрутки, пока MAX не отозвал blob.
             for message in reversed(messages):
+                if skip_hashes:
+                    msg_hashes = message_photo_skip_hashes(message.get("text"))
+                    body_text = (message.get("engagement") or {}).get("body") if isinstance(message.get("engagement"), dict) else None
+                    if body_text:
+                        msg_hashes |= message_photo_skip_hashes(body_text)
+                    if msg_hashes & skip_hashes:
+                        continue
                 if time.monotonic() >= work_deadline:
                     message['photoError'] = 'Достигнут лимит ожидания фото за проход; текст сохранён'
                     continue
                 remaining_ms = max(0, int((work_deadline - time.monotonic()) * 1000))
-                group = self.page.evaluate(DOM_SCRIPT, {"messages": [message], "budgetMs": remaining_ms})[0]
+                group = self.page.evaluate(DOM_SCRIPT, {"messages": [message], "budgetMs": remaining_ms, "waitMs": wait_ms})[0]
                 report['found'] += len(group['urls'][:6])
                 if group.get("error"):
                     err_text = group["error"]
                     if self.failed_media and ("после прокрутки" in err_text or "лимит ожидания" in err_text):
                         err_text = f"{err_text}; сеть: {', '.join(self.failed_media)}"
                     message["photoError"] = err_text
+                self.failed_media.clear()
                 for url in group["urls"][:6]:
                     if time.monotonic() >= work_deadline:
                         message["photoError"] = "Исчерпан общий бюджет медиа; текст сохранён"

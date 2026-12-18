@@ -1,7 +1,10 @@
 // Дополняет уже найденный текст: не меняет селекторы и правила основного парсера.
 async (input) => {
   const messages = Array.isArray(input) ? input : input.messages;
-  const budgetMs = Array.isArray(input) ? 30000 : Math.max(0, Math.min(60000, input.budgetMs));
+  const budgetMs = Array.isArray(input) ? 30000 : Math.max(0, Math.min(90000, input.budgetMs));
+  const perMessageWaitMs = (!Array.isArray(input) && Number.isFinite(input.waitMs) && input.waitMs > 0)
+    ? Math.min(20000, Math.max(500, input.waitMs))
+    : 10000;
   const textSelector = '[class*="MessageText"], [class*="messageText"], .text-content, [class*="text-content"]';
   const boundarySelector = '[data-mid], [role="article"], article, div[data-id], .MessageList .Message, .messageWrapper, [class*="messageItem"], [class*="MessageItem"], [class*="message-item"]';
   const candidateSelector = '[data-mid], [role="article"], article, div[data-id], .MessageList .Message, [class*="Message"], [class*="message"], ' + textSelector;
@@ -29,6 +32,15 @@ async (input) => {
     }
     return found;
   };
+  const extractFullDataUrlsFromStyle = (node) => {
+    const found = [];
+    const background = getComputedStyle(node).backgroundImage;
+    for (const match of background.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/g)) {
+      const url = match[1] ?? match[2] ?? match[3].trim();
+      if (isFullDataImageUrl(url)) found.push(url);
+    }
+    return found;
+  };
   const isLoadedImage = (img, minW, minH, allowData = false) => {
     if (!img || !img.complete || !img.naturalWidth || !img.naturalHeight) return false;
     if (img.naturalWidth < minW || img.naturalHeight < minH) return false;
@@ -41,16 +53,27 @@ async (input) => {
     if (tile && tile !== container && container.contains(tile) && tile.querySelectorAll('.image-placeholder').length <= 1) {
       const siblingImg = Array.from(tile.querySelectorAll('img')).find(img => !placeholder.contains(img) && isLoadedImage(img, 100, 60, false));
       if (siblingImg) return siblingImg;
+      const siblingBg = Array.from(tile.querySelectorAll('*')).find(el => el !== placeholder && !placeholder.contains(el) && !el.contains(placeholder) && extractUrlsFromStyle(el).length > 0);
+      if (siblingBg) return siblingBg;
     }
     const scope = container.querySelector('.media') || container;
     const phArea = phBox.width * phBox.height;
     if (phArea <= 0) return null;
-    return Array.from(scope.querySelectorAll('img')).find(img => {
-      if (placeholder.contains(img) || !isLoadedImage(img, 100, 60, false)) return false;
-      const box = img.getBoundingClientRect();
+    const overlapsPlaceholder = (el) => {
+      const box = el.getBoundingClientRect();
       const ix = Math.max(0, Math.min(phBox.right, box.right) - Math.max(phBox.left, box.left));
       const iy = Math.max(0, Math.min(phBox.bottom, box.bottom) - Math.max(phBox.top, box.top));
       return (ix * iy) / phArea >= 0.5;
+    };
+    const matchedImg = Array.from(scope.querySelectorAll('img')).find(img => {
+      if (placeholder.contains(img) || !isLoadedImage(img, 100, 60, false)) return false;
+      return overlapsPlaceholder(img);
+    });
+    if (matchedImg) return matchedImg;
+    return Array.from(scope.querySelectorAll('[style*="background-image"], [class*="image" i]')).find(el => {
+      if (el === placeholder || placeholder.contains(el) || el.contains(placeholder)) return false;
+      if (!extractUrlsFromStyle(el).length) return false;
+      return overlapsPlaceholder(el);
     }) || null;
   };
   const isVideoNode = (node) => {
@@ -331,13 +354,48 @@ async (input) => {
     return { found: true, urls: [] };
   };
   const findScroller = (el) => {
+    const direct = el?.closest?.('.scrollListScrollable');
+    if (direct && direct.scrollHeight > direct.clientHeight + 20) return direct;
     let cur = el?.parentElement;
     while (cur && cur !== document.body) {
       const style = getComputedStyle(cur);
       if (/(auto|scroll)/.test(style.overflowY) && cur.scrollHeight > cur.clientHeight + 20) return cur;
       cur = cur.parentElement;
     }
-    return document.querySelector('.history .scrollListScrollable, .scrollListScrollable');
+    const history = document.querySelector('.history');
+    return history?.querySelector('.scrollListScrollable')
+      || history?.closest('.scrollListScrollable')
+      || document.querySelector('.scrollListScrollable');
+  };
+  const nextFrames = () => new Promise(resolve => {
+    let settled = false;
+    const done = () => { if (!settled) { settled = true; resolve(); } };
+    setTimeout(done, 70);
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => requestAnimationFrame(done));
+    }
+  });
+  const isWellVisible = (node, scroller) => {
+    if (!node) return false;
+    const rect = node.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const viewTop = scroller ? Math.max(0, scroller.getBoundingClientRect().top) : 0;
+    const viewBottom = scroller
+      ? Math.min(window.innerHeight || 800, scroller.getBoundingClientRect().bottom)
+      : (window.innerHeight || 800);
+    const visibleHeight = Math.min(rect.bottom, viewBottom) - Math.max(rect.top, viewTop);
+    return visibleHeight >= Math.min(48, rect.height * 0.5);
+  };
+  const ensureInView = async (node, force = false) => {
+    if (!node) return;
+    const scroller = findScroller(node);
+    if (!force && isWellVisible(node, scroller)) return;
+    node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    if (scroller) {
+      scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
+    }
+    try { window.dispatchEvent(new Event('scroll')); } catch {}
+    await nextFrames();
   };
   const describePending = (node) => {
     const summarizeImgs = (list) => list.slice(0, 2).map(img => {
@@ -362,7 +420,7 @@ async (input) => {
   };
   const revealMissingMessage = async (message, initialState, deadline) => {
     if (initialState.found || initialState.error?.includes('однозначно')) return initialState;
-    const scroller = document.querySelector('.history .scrollListScrollable');
+    const scroller = findScroller(document.querySelector('.history'));
     if (!scroller) return initialState;
     const targetIdx = message.domIndex != null && /^\d+$/.test(String(message.domIndex)) ? Number(message.domIndex) : null;
     for (let step = 0; step < 8 && Date.now() < deadline; step++) {
@@ -399,24 +457,16 @@ async (input) => {
         state = locate(message);
       }
     }
-    const messageDeadline = Math.min(deadline, Date.now() + 6000);
+    const messageDeadline = Math.min(deadline, Date.now() + perMessageWaitMs);
     let attempt = 0;
     while (state.pending?.length && Date.now() < messageDeadline) {
-      if (attempt === 0 || attempt === 12 || attempt === 26) {
-        // Ставим все ожидаемые плитки в видимую зону и не сбрасываем скроллом начатую загрузку.
-        for (const pendingNode of state.pending) {
-          pendingNode.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
-        }
-        const scroller = findScroller(state.pending[0]);
-        if (scroller) {
-          if (attempt > 0) {
-            scroller.scrollTop = Math.max(0, scroller.scrollTop - 60);
-            await new Promise(resolve => setTimeout(resolve, 80));
-            state.pending[0].scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
-          }
-          scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
-        }
-        try { window.dispatchEvent(new Event('scroll')); } catch {}
+      if (attempt === 0) {
+        // Прокручиваем блок вложения в центр один раз и не дёргаем скроллер, чтобы MAX не отменял начатый fetch.
+        const anchor = state.container?.querySelector?.('.media') || state.pending[0];
+        await ensureInView(anchor, true);
+      } else if (attempt === 24) {
+        // Мягкая проверка только если блок выехал из видимой зоны из-за догрузки соседних сообщений.
+        await ensureInView(state.pending[0], false);
       }
       attempt++;
       await new Promise(resolve => setTimeout(resolve, 150));
@@ -426,7 +476,7 @@ async (input) => {
     const videoDeadline = Math.min(deadline, Date.now() + 2000);
     while (!state.urls?.length && !state.pending?.length && (state.pendingVideo || (state.videoTarget && !state.videoReady)) && Date.now() < videoDeadline) {
       const targetNode = state.pendingVideo || state.videoTarget;
-      targetNode.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      await ensureInView(targetNode, false);
       const videoEl = targetNode.tagName === 'VIDEO' ? targetNode : targetNode.querySelector?.('video');
       if (videoEl && videoEl.readyState === 0) {
         try {
@@ -437,20 +487,41 @@ async (input) => {
       await new Promise(resolve => setTimeout(resolve, 150));
       state = locate(message);
     }
-    if (state.pending?.length) {
-      const diag = describePending(state.pending[0]);
-      // Частичный альбом не сохраняем: иначе позиции снимков перепутаются при повторном сборе.
+    let resolvedUrls = Array.isArray(state.urls) ? [...state.urls] : [];
+    let remainingPending = Array.isArray(state.pending) ? [...state.pending] : [];
+    if (remainingPending.length) {
+      const stillPending = [];
+      for (const pendingNode of remainingPending) {
+        const fullDataUrls = [
+          ...extractFullDataUrlsFromStyle(pendingNode),
+          ...Array.from(pendingNode.querySelectorAll?.('*') || []).flatMap(extractFullDataUrlsFromStyle),
+        ];
+        if (fullDataUrls.length) {
+          for (const url of fullDataUrls) {
+            if (!resolvedUrls.includes(url) && resolvedUrls.length < 6) resolvedUrls.push(url);
+          }
+        } else {
+          stillPending.push(pendingNode);
+        }
+      }
+      remainingPending = stillPending;
+    }
+    if (resolvedUrls.length > 0) {
+      // Сохраняем все загрузившиеся фотографии сообщения, даже если отдельная плитка альбома не догрузилась через прокси.
+      groups.push({ urls: resolvedUrls.slice(0, 6) });
+    } else if (remainingPending.length) {
+      const diag = describePending(remainingPending[0]);
       groups.push({ urls: [], error: Date.now() >= deadline
         ? `Достигнут лимит ожидания фотографий за проход (${diag}); повторите сбор`
         : `Фотографии MAX не загрузились после прокрутки за отведённое время (${diag})` });
     } else if (state.error) {
       groups.push({ urls: [], error: state.error });
-    } else if (!state.urls?.length && state.videoTarget) {
-      state.videoTarget.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    } else if (!resolvedUrls.length && state.videoTarget) {
+      await ensureInView(state.videoTarget, false);
       await new Promise(resolve => setTimeout(resolve, 120));
       groups.push({ urls: [], ...captureVideoPreview(state.videoTarget) });
     } else {
-      groups.push({ urls: state.urls });
+      groups.push({ urls: resolvedUrls });
     }
   }
   return groups;

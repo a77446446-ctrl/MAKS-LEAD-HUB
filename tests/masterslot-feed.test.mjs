@@ -116,7 +116,18 @@ test('Выдача MasterSlot проверяет ключ и возвращае�
     assert.deepEqual(await feed.masterSlotFeedCities(), ['Казань', 'Москва', 'Не указан']);
     title = 'Нужен электрик';
     assert.deepEqual(await (await GET(request(token))).json(), { version: 1, cards: [{ ...card, title }] });
-    for (const unsafe of ['Пишите @контакт', 'Работа 89765432100', 'Адрес пример.рф', 'Работа\\nПишите', 'Новость https://example.ru']) {
+    for (const validTitle of [
+      'Охранник на каток в «Лужниках»',
+      'ПРОИЗВОДСТВО ТОВАРОВ ДЛЯ ДЕТЕЙ... (вахта от 20 смен)',
+      'Мойщик-уборщик производственных помещений / разнорабочий',
+      'Комплектовщик на склад Ozon: смена 4500!',
+    ]) {
+      title = validTitle;
+      assert.deepEqual(await (await GET(request(token))).json(), {
+        version: 1, cards: [{ ...card, title: validTitle }],
+      });
+    }
+    for (const unsafe of ['Пишите @контакт', 'Работа 89765432100', 'Звоните +7 (999) 123-45-67', 'Адрес пример.рф', 'Работа\\nПишите', 'Новость https://example.ru']) {
       title = unsafe.replace('\\n', '\n');
       assert.deepEqual(await (await GET(request(token))).json(), {
         version: 1, cards: [{ ...card, title: 'Новое объявление' }],

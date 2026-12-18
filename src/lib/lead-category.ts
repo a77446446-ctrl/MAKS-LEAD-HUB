@@ -13,6 +13,7 @@ export type LeadCategoryMatch = {
 };
 
 type RankedCategory = LeadCategoryMatch & {
+  headlineScore: number;
   matchedCharacters: number;
 };
 
@@ -35,12 +36,34 @@ function keywords(value: string | null | undefined): string[] {
   )];
 }
 
+const FALSE_PREFIX_TAILS: Record<string, RegExp> = {
+  'авто': /^(?:бус|мат|р|ном)/u,
+};
+
 function containsKeyword(normalizedText: string, keyword: string): boolean {
   const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   if (keyword.length > 3) {
-    return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}`, 'u').test(normalizedText);
+    const falseTail = FALSE_PREFIX_TAILS[keyword];
+    if (!falseTail) {
+      return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}`, 'u').test(normalizedText);
+    }
+    const matcher = new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}([\\p{L}\\p{N}]*)`, 'gu');
+    for (const match of normalizedText.matchAll(matcher)) {
+      const tail = match[2] || '';
+      if (!falseTail.test(tail)) return true;
+    }
+    return false;
   }
   return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}($|[^\\p{L}\\p{N}])`, 'u').test(normalizedText);
+}
+
+function extractHeadlineText(rawText: string): string {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 2);
+  return normalizeCategoryText(lines.join(' ').slice(0, 180));
 }
 
 export function allowsLeadCategory(text: string, category: LeadCategoryRule): boolean {
@@ -61,6 +84,7 @@ export function classifyLeadCategory(
   if (!normalizedText) {
     return { categorySlug: 'other', matched: false, score: 0, matchedKeywords: [] };
   }
+  const normalizedHeadline = extractHeadlineText(text);
 
   const ranked: RankedCategory[] = [];
   for (const category of categories) {
@@ -74,17 +98,27 @@ export function classifyLeadCategory(
       .filter((keyword) => containsKeyword(normalizedText, keyword));
     if (matchedKeywords.length === 0) continue;
 
+    const headlineScore = normalizedHeadline
+      ? matchedKeywords.reduce(
+          (total, keyword) => total + (containsKeyword(normalizedHeadline, keyword) ? (keyword.length > 5 ? 4 : 3) : 0),
+          0,
+        )
+      : 0;
+    const bodyScore = matchedKeywords.reduce((total, keyword) => total + (keyword.length > 5 ? 2 : 1), 0);
+
     ranked.push({
       categorySlug,
       matched: true,
-      score: matchedKeywords.reduce((total, keyword) => total + (keyword.length > 5 ? 2 : 1), 0),
+      headlineScore,
+      score: bodyScore + headlineScore,
       matchedKeywords,
       matchedCharacters: matchedKeywords.reduce((total, keyword) => total + keyword.length, 0),
     });
   }
 
   ranked.sort((left, right) =>
-    right.score - left.score
+    right.headlineScore - left.headlineScore
+    || right.score - left.score
     || right.matchedKeywords.length - left.matchedKeywords.length
     || right.matchedCharacters - left.matchedCharacters
     || left.categorySlug.localeCompare(right.categorySlug, 'ru-RU')
