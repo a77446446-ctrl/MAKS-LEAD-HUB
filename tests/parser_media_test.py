@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from parser_media import MessagePhotos, DOM_SCRIPT, image_mime, message_photo_skip_hashes
+from parser_media import MessagePhotos, DOM_SCRIPT, image_mime, message_fingerprint_prefixes, message_photo_skip_hashes
 
 
 def fixture_png():
@@ -677,6 +677,86 @@ class PhotoTests(unittest.TestCase):
                 self.assertNotIn('photoError', messages[1])
                 self.assertEqual(len(messages[1].get('photos', [])), 1)
                 self.assertEqual((Path(root) / 'staging' / messages[1]['photos'][0]['key']).read_bytes(), png)
+
+    def test_tiny_blur_rejected_and_click_viewer_fallback_captures_full_photo_and_closes_with_escape(self):
+        def make_png(w, h):
+            def chunk(kind, value):
+                return struct.pack('!I', len(value)) + kind + value + struct.pack('!I', zlib.crc32(kind + value))
+            hdr = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('!2I5B', w, h, 8, 2, 0, 0, 0))
+            return hdr + chunk(b'IDAT', zlib.compress((b'\x00' + b'\x33\x66\x99' * w) * h)) + chunk(b'IEND', b'')
+
+        tiny_blur = make_png(32, 32)
+        self.assertIsNone(image_mime(tiny_blur))
+        full_png = fixture_png()
+        self.assertEqual(image_mime(full_png), 'image/png')
+
+        chat_url = 'https://web.max.ru/ijobmoscow'
+        seen_msg = {'text': 'Уже отсеянная вакансия инженера-химика без совпадений рубрик', 'id': 'seen-42'}
+        skip_fps = ','.join(message_fingerprint_prefixes(chat_url, seen_msg))
+
+        with tempfile.TemporaryDirectory(prefix='smart-leads-viewer-') as root, patch.dict(
+            os.environ,
+            {
+                'PARSER_CAPTURE_PHOTOS': '1',
+                'LEAD_MEDIA_DIR': root,
+                'PARSER_PHOTO_WAIT_MS': '2600',
+                'PARSER_SKIP_CHAT_URL': chat_url,
+                'PARSER_SKIP_FINGERPRINTS': skip_fps,
+            },
+        ):
+            with self._page(viewport={'width': 1100, 'height': 700}) as page:
+                collector = MessagePhotos(page)
+                blur_b64 = __import__('base64').b64encode(tiny_blur).decode('ascii')
+                html = f'''<style>
+                  .history .messageWrapper {{ margin-left: 300px; width: 420px; margin-bottom: 20px; }}
+                  .media .tile {{ display: block; width: 320px; height: 220px; border: 0; padding: 0; cursor: pointer; }}
+                  .media .image-placeholder {{ width: 320px; height: 220px; background-image: url('data:image/png;base64,{blur_b64}'); }}
+                  #lightbox {{ display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.85); align-items: center; justify-content: center; }}
+                  #lightbox.open {{ display: flex; }}
+                  #lightbox img {{ width: 400px; height: 260px; }}
+                </style>
+                <div class="history">
+                  <div data-index="1"><div class="messageWrapper"><div class="bubbleContent">
+                    <div class="media"><button class="tile"><div class="image-placeholder"></div></button></div>
+                    <div class="text">{seen_msg['text']}</div>
+                  </div></div></div>
+                  <div data-index="2"><div class="messageWrapper"><div class="bubbleContent">
+                    <div class="media"><button class="tile" id="open-photo"><div class="image-placeholder"></div></button></div>
+                    <div class="text">Охранник на каток в «Лужниках»</div>
+                  </div></div></div>
+                </div>
+                <div id="lightbox"><img id="viewer-img"></div>
+                <script>
+                  const box = document.getElementById('lightbox');
+                  const vImg = document.getElementById('viewer-img');
+                  document.getElementById('open-photo').addEventListener('click', () => {{
+                    vImg.src = 'https://max.ru/full-luzhniki.png';
+                    box.classList.add('open');
+                  }});
+                  window.addEventListener('keydown', (e) => {{
+                    if (e.key === 'Escape') {{
+                      box.classList.remove('open');
+                      vImg.removeAttribute('src');
+                    }}
+                  }});
+                </script>'''
+                page.route('**/*', lambda route: route.fulfill(
+                    status=200,
+                    content_type='image/png' if route.request.url.endswith('/full-luzhniki.png') else 'text/html; charset=utf-8',
+                    body=full_png if route.request.url.endswith('/full-luzhniki.png') else html,
+                ))
+                page.goto('https://max.ru/viewer-fixture', wait_until='networkidle')
+                messages = [
+                    dict(seen_msg, domIndex='1'),
+                    {'text': 'Охранник на каток в «Лужниках»', 'domIndex': '2', 'engagement': {'body': 'Охранник на каток в «Лужниках»'}},
+                ]
+                collector.enrich(messages)
+                self.assertNotIn('photos', messages[0])
+                self.assertNotIn('photoError', messages[0])
+                self.assertNotIn('photoError', messages[1])
+                self.assertEqual(len(messages[1].get('photos', [])), 1)
+                self.assertEqual((Path(root) / 'staging' / messages[1]['photos'][0]['key']).read_bytes(), full_png)
+                self.assertFalse(page.evaluate("document.getElementById('lightbox').classList.contains('open')"))
 
 
 if __name__ == "__main__":

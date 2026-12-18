@@ -3,6 +3,7 @@ import base64
 import hashlib
 import os
 import re
+import struct
 import time
 import uuid
 from pathlib import Path
@@ -41,6 +42,29 @@ def _parse_skip_hashes():
     return {token.strip() for token in raw.split(",") if len(token.strip()) == 16}
 
 
+def _parse_skip_fingerprints():
+    raw = os.environ.get("PARSER_SKIP_FINGERPRINTS", "").strip()
+    if not raw:
+        return set()
+    return {token.strip() for token in raw.split(",") if len(token.strip()) == 16}
+
+
+def message_fingerprint_prefixes(chat_url, message):
+    if not chat_url:
+        return set()
+    raw = str(message.get("text") or "").replace("\x00", "").strip()
+    if not raw:
+        return set()
+    msg_id = str(message.get("id") or "").strip()
+    identities = [f"text:{raw}"]
+    if msg_id:
+        identities.append(f"id:{msg_id}")
+    return {
+        hashlib.sha256(f"max-chat:{chat_url}\n{ident}".encode("utf-8")).hexdigest()[:16]
+        for ident in identities
+    }
+
+
 def _per_message_wait_ms():
     try:
         val = int(os.environ.get("PARSER_PHOTO_WAIT_MS", "10000"))
@@ -49,18 +73,77 @@ def _per_message_wait_ms():
         return 10000
 
 
+def image_dimensions(data):
+    if not data or len(data) < 10:
+        return None
+    if len(data) >= 24 and data.startswith(b"\x89PNG\r\n\x1a\n"):
+        w, h = struct.unpack("!II", data[16:24])
+        return (w, h) if w > 0 and h > 0 else None
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        w, h = struct.unpack("<HH", data[6:10])
+        return (w, h) if w > 0 and h > 0 else None
+    if len(data) >= 30 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        chunk = data[12:16]
+        if chunk == b"VP8 " and data[23:26] == b"\x9d\x01\x2a":
+            w, h = struct.unpack("<HH", data[26:30])
+            return (w & 0x3FFF, h & 0x3FFF)
+        if chunk == b"VP8L" and data[20] == 0x2F:
+            b0, b1, b2, b3 = data[21], data[22], data[23], data[24]
+            w = 1 + (((b1 & 0x3F) << 8) | b0)
+            h = 1 + (((b3 & 0x0F) << 10) | (b2 << 2) | ((b1 & 0xC0) >> 6))
+            return (w, h)
+        if chunk == b"VP8X":
+            w = 1 + (data[24] | (data[25] << 8) | (data[26] << 16))
+            h = 1 + (data[27] | (data[28] << 8) | (data[29] << 16))
+            return (w, h)
+    if data.startswith(b"\xff\xd8\xff"):
+        offset = 2
+        n = len(data)
+        while offset + 8 < n:
+            if data[offset] != 0xFF:
+                offset += 1
+                continue
+            while offset < n and data[offset] == 0xFF:
+                offset += 1
+            if offset >= n:
+                break
+            marker = data[offset]
+            offset += 1
+            if marker in (0xD8, 0xD9, 0x01) or 0xD0 <= marker <= 0xD7:
+                continue
+            if offset + 2 > n:
+                break
+            length = (data[offset] << 8) | data[offset + 1]
+            if length < 2 or offset + length > n:
+                break
+            if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                if offset + 7 <= n:
+                    h = (data[offset + 3] << 8) | data[offset + 4]
+                    w = (data[offset + 5] << 8) | data[offset + 6]
+                    return (w, h) if w > 0 and h > 0 else None
+                break
+            offset += length
+    return None
+
+
 def image_mime(data):
     if not data or len(data) > MAX_BYTES:
         return None
+    mime = None
     if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if data[:6] in (b"GIF87a", b"GIF89a"):
-        return "image/gif"
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp"
-    return None
+        mime = "image/jpeg"
+    elif data.startswith(b"\x89PNG\r\n\x1a\n"):
+        mime = "image/png"
+    elif data[:6] in (b"GIF87a", b"GIF89a"):
+        mime = "image/gif"
+    elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        mime = "image/webp"
+    if not mime:
+        return None
+    dims = image_dimensions(data)
+    if dims is not None and (dims[0] < 120 or dims[1] < 80):
+        return None
+    return mime
 
 
 class MessagePhotos:
@@ -288,6 +371,143 @@ class MessagePhotos:
         report["saved"] += 1
         return total, usage, False, None
 
+    def _locate_pending_tile_point(self, message):
+        try:
+            return self.page.evaluate("""(msg) => {
+              const norm = v => String(v || '').replace(/\\s+/g, ' ').trim();
+              const stripTail = v => norm(v).replace(/(?:\\s+(?:разместить вакансию|разместить объявление|опубликовать объявление|подать объявление|предложить новость|оставить комментарий|написать комментарий|подробнее|(?:[01]?\\d|2[0-3]):[0-5]\\d|\\d{1,7}(?:[.,]\\d+)?\\s*[kкmм]?))+$/iu, '').trim();
+              const raw = norm(String(msg.text || '').split('\\n\\nКонтакты (ссылки): ')[0]);
+              const body = norm(String(msg.engagement?.body || '').split('\\n\\nКонтакты (ссылки): ')[0]);
+              const expected = [...new Set([body, raw].filter(Boolean))];
+              const isMediaOnly = raw === 'Медиапубликация' && (!body || body === 'Медиапубликация');
+              const wrappers = Array.from(document.querySelectorAll('.messageWrapper')).filter(w => {
+                const textEl = w.querySelector('.bubbleContent > .text');
+                const t = textEl ? norm(textEl.innerText || textEl.textContent) : '';
+                if (isMediaOnly) return !t && Boolean(w.querySelector('.bubbleContent > .media'));
+                if (t && (expected.includes(t) || expected.some(e => stripTail(e) === stripTail(t)))) return true;
+                const full = norm(w.innerText || w.textContent);
+                return Boolean(full && expected.some(e => e === full || stripTail(e) === stripTail(full)));
+              });
+              let target = wrappers.length === 1 ? wrappers[0] : null;
+              if (!target && wrappers.length > 1 && msg.domIndex != null) {
+                const byIdx = wrappers.filter(w => w.closest('[data-index]')?.getAttribute('data-index') === String(msg.domIndex));
+                if (byIdx.length === 1) target = byIdx[0];
+              }
+              if (!target) return null;
+              const ph = target.querySelector('.media .image-placeholder');
+              if (!ph) return null;
+              ph.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+              const rect = ph.getBoundingClientRect();
+              if (rect.width < 48 || rect.height < 48) return null;
+              const cx = Math.round(rect.left + rect.width / 2);
+              const cy = Math.round(rect.top + rect.height / 2);
+              if (cx < 4 || cy < 4 || cx > (window.innerWidth || 1280) - 4 || cy > (window.innerHeight || 800) - 4) return null;
+              const hit = document.elementFromPoint(cx, cy);
+              if (!hit || hit.closest('a[href], .inlineKeyboard, .reactions, button.reaction')) return null;
+              if (!ph.contains(hit) && !hit.contains(ph) && !hit.closest('.media')) return null;
+              return { x: cx, y: cy };
+            }""", message)
+        except Exception:
+            return None
+
+    def _overlay_viewer_urls(self, exclude_srcs):
+        try:
+            urls = self.page.evaluate("""(excluded) => {
+              const ex = new Set(excluded || []);
+              const out = [];
+              for (const img of document.querySelectorAll('img')) {
+                if (img.closest('.history, [class*="ChatList" i], [class*="chat-list" i], [class*="Sidebar" i], nav, [class*="avatar" i]')) continue;
+                if (!img.complete || img.naturalWidth < 160 || img.naturalHeight < 100) continue;
+                const box = img.getBoundingClientRect();
+                if (box.width < 140 || box.height < 90) continue;
+                const src = img.currentSrc || img.src || '';
+                if (!/^(https:\\/\\/|blob:)/.test(src) || ex.has(src)) continue;
+                out.push(src);
+              }
+              return out;
+            }""", list(exclude_srcs))
+            return urls if isinstance(urls, list) else []
+        except Exception:
+            return []
+
+    def _awaken_pending_photo(self, message, budget_ms):
+        if not (hasattr(self.page, "mouse") and hasattr(self.page, "keyboard") and hasattr(self.page, "wait_for_timeout")):
+            return None, []
+        point = self._locate_pending_tile_point(message)
+        if not point:
+            return None, []
+        end_at = time.monotonic() + max(0.5, budget_ms / 1000.0)
+        step_a_until = min(end_at - 0.35, time.monotonic() + min(2.6, (budget_ms * 0.35) / 1000.0))
+
+        # Ступень А: реальное наведение мыши и тик колеса прокрутки Playwright будят компоновщик и IntersectionObserver.
+        try:
+            self.page.mouse.move(point["x"], point["y"])
+            self.page.mouse.wheel(0, 28)
+            self.page.wait_for_timeout(60)
+            self.page.mouse.wheel(0, -28)
+        except Exception:
+            pass
+
+        while time.monotonic() < step_a_until:
+            self.page.wait_for_timeout(220)
+            probe = self.page.evaluate(DOM_SCRIPT, {"messages": [message], "budgetMs": 120, "waitMs": 20})[0]
+            if probe.get("urls"):
+                return probe, []
+
+        if time.monotonic() + 0.35 >= end_at:
+            return None, []
+
+        # Ступень Б: клик по самой плитке фото принудительно открывает оригинал в MAX; после захвата закрываем Escape.
+        point = self._locate_pending_tile_point(message)
+        if not point:
+            return None, []
+        known_resp_urls = set(self.responses.keys())
+        known_overlay = set(self._overlay_viewer_urls([]))
+        captured_bytes = []
+        clicked = False
+        try:
+            self.page.mouse.click(point["x"], point["y"])
+            clicked = True
+            while time.monotonic() < end_at:
+                self.page.wait_for_timeout(220)
+                probe = self.page.evaluate(DOM_SCRIPT, {"messages": [message], "budgetMs": 120, "waitMs": 20})[0]
+                if probe.get("urls"):
+                    for u in probe["urls"][:6]:
+                        data = self._bytes(u)
+                        if image_mime(data):
+                            captured_bytes.append(data)
+                    if captured_bytes:
+                        return {"urls": []}, captured_bytes
+                viewer_urls = self._overlay_viewer_urls(known_overlay)
+                for u in viewer_urls[:2]:
+                    data = self._bytes(u)
+                    if image_mime(data):
+                        captured_bytes.append(data)
+                        return {"urls": []}, captured_bytes
+                new_urls = [u for u in list(self.responses.keys()) if u not in known_resp_urls]
+                for u in reversed(new_urls):
+                    known_resp_urls.add(u)
+                    resp = self.responses.get(u)
+                    if not resp:
+                        continue
+                    try:
+                        body = resp.body()
+                        if image_mime(body):
+                            captured_bytes.append(body)
+                            return {"urls": []}, captured_bytes
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+        finally:
+            if clicked:
+                try:
+                    self.page.keyboard.press("Escape")
+                    self.page.wait_for_timeout(120)
+                except Exception:
+                    pass
+        return None, []
+
     def enrich(self, messages):
         if not messages:
             return
@@ -305,6 +525,15 @@ class MessagePhotos:
             work_deadline = deadline(90)
             wait_ms = _per_message_wait_ms()
             skip_hashes = _parse_skip_hashes()
+            skip_fps = _parse_skip_fingerprints()
+            chat_url = os.environ.get("PARSER_SKIP_CHAT_URL", "").strip()
+            targeted_only = os.environ.get("PARSER_TARGETED_ONLY") == "1"
+            has_native_input = hasattr(self.page, "mouse") and hasattr(self.page, "keyboard")
+            if hasattr(self.page, "bring_to_front"):
+                try:
+                    self.page.bring_to_front()
+                except Exception:
+                    pass
             if hasattr(self.page, "locator"):
                 try:
                     self.page.evaluate("""() => {
@@ -318,8 +547,13 @@ class MessagePhotos:
                     pass
             # Байты сохраняются до следующей прокрутки, пока MAX не отозвал blob.
             for message in reversed(messages):
+                raw_text = str(message.get("text") or "").replace("\x00", "").strip()
+                if targeted_only and (len(raw_text) <= 15 or len(raw_text) >= 2000):
+                    continue
+                if skip_fps and chat_url and (message_fingerprint_prefixes(chat_url, message) & skip_fps):
+                    continue
                 if skip_hashes:
-                    msg_hashes = message_photo_skip_hashes(message.get("text"))
+                    msg_hashes = message_photo_skip_hashes(raw_text)
                     body_text = (message.get("engagement") or {}).get("body") if isinstance(message.get("engagement"), dict) else None
                     if body_text:
                         msg_hashes |= message_photo_skip_hashes(body_text)
@@ -329,14 +563,37 @@ class MessagePhotos:
                     message['photoError'] = 'Достигнут лимит ожидания фото за проход; текст сохранён'
                     continue
                 remaining_ms = max(0, int((work_deadline - time.monotonic()) * 1000))
-                group = self.page.evaluate(DOM_SCRIPT, {"messages": [message], "budgetMs": remaining_ms, "waitMs": wait_ms})[0]
-                report['found'] += len(group['urls'][:6])
-                if group.get("error"):
+                initial_wait = min(1800, max(350, int(wait_ms * 0.3))) if (has_native_input and wait_ms >= 1000) else wait_ms
+                group = self.page.evaluate(DOM_SCRIPT, {"messages": [message], "budgetMs": remaining_ms, "waitMs": initial_wait})[0]
+                direct_bytes_list = []
+                if (
+                    has_native_input
+                    and not group.get("urls")
+                    and "после прокрутки" in str(group.get("error") or "")
+                    and time.monotonic() + 0.4 < work_deadline
+                ):
+                    extra_budget = min(max(600, wait_ms - initial_wait), max(0, int((work_deadline - time.monotonic()) * 1000)))
+                    awakened_group, direct_bytes_list = self._awaken_pending_photo(message, extra_budget)
+                    if awakened_group is not None:
+                        group = awakened_group
+                report['found'] += len(group['urls'][:6]) + len(direct_bytes_list[:6])
+                if group.get("error") and not direct_bytes_list:
                     err_text = group["error"]
                     if self.failed_media and ("после прокрутки" in err_text or "лимит ожидания" in err_text):
                         err_text = f"{err_text}; сеть: {', '.join(self.failed_media)}"
                     message["photoError"] = err_text
                 self.failed_media.clear()
+                for raw_bytes in direct_bytes_list[:6]:
+                    if usage >= MAX_STAGING_BYTES or total >= MAX_BATCH_BYTES:
+                        break
+                    try:
+                        total, usage, stop, error = self._stage_image(directory, message, raw_bytes, report, total, usage)
+                        if error:
+                            message["photoError"] = error
+                        if stop:
+                            break
+                    except Exception:
+                        message["photoError"] = "Не удалось сохранить фотографию; текст сохранится отдельно"
                 for url in group["urls"][:6]:
                     if time.monotonic() >= work_deadline:
                         message["photoError"] = "Исчерпан общий бюджет медиа; текст сохранён"

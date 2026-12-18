@@ -32,15 +32,6 @@ async (input) => {
     }
     return found;
   };
-  const extractFullDataUrlsFromStyle = (node) => {
-    const found = [];
-    const background = getComputedStyle(node).backgroundImage;
-    for (const match of background.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/g)) {
-      const url = match[1] ?? match[2] ?? match[3].trim();
-      if (isFullDataImageUrl(url)) found.push(url);
-    }
-    return found;
-  };
   const isLoadedImage = (img, minW, minH, allowData = false) => {
     if (!img || !img.complete || !img.naturalWidth || !img.naturalHeight) return false;
     if (img.naturalWidth < minW || img.naturalHeight < minH) return false;
@@ -487,25 +478,9 @@ async (input) => {
       await new Promise(resolve => setTimeout(resolve, 150));
       state = locate(message);
     }
-    let resolvedUrls = Array.isArray(state.urls) ? [...state.urls] : [];
-    let remainingPending = Array.isArray(state.pending) ? [...state.pending] : [];
-    if (remainingPending.length) {
-      const stillPending = [];
-      for (const pendingNode of remainingPending) {
-        const fullDataUrls = [
-          ...extractFullDataUrlsFromStyle(pendingNode),
-          ...Array.from(pendingNode.querySelectorAll?.('*') || []).flatMap(extractFullDataUrlsFromStyle),
-        ];
-        if (fullDataUrls.length) {
-          for (const url of fullDataUrls) {
-            if (!resolvedUrls.includes(url) && resolvedUrls.length < 6) resolvedUrls.push(url);
-          }
-        } else {
-          stillPending.push(pendingNode);
-        }
-      }
-      remainingPending = stillPending;
-    }
+    // Фон заглушки MAX (data:image) — это размытое превью, а не фотография: его никогда не сохраняем.
+    const resolvedUrls = Array.isArray(state.urls) ? [...state.urls] : [];
+    const remainingPending = Array.isArray(state.pending) ? [...state.pending] : [];
     if (resolvedUrls.length > 0) {
       // Сохраняем все загрузившиеся фотографии сообщения, даже если отдельная плитка альбома не догрузилась через прокси.
       groups.push({ urls: resolvedUrls.slice(0, 6) });

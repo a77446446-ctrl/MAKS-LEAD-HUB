@@ -4,7 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '@/lib/prisma';
 
-import { MAX_IMAGE_BYTES, hasValidImageSignature } from '@/lib/image-upload';
+import { MAX_IMAGE_BYTES, hasValidImageSignature, isTinyBlurThumbnail } from '@/lib/image-upload';
 import { MAX_LEAD_PHOTOS, MAX_LEAD_VIDEOS, MAX_VIDEO_BYTES, MEDIA_KEY, mediaPath, mediaRoot, mediaLimitBytes, type PhotoMessage } from '@/lib/lead-media';
 
 /** Ошибка настроек медиа не должна останавливать получение текста или вход в MAX. */
@@ -58,7 +58,7 @@ export async function attachLeadPhotos(leadId: string, message: PhotoMessage) {
       if (current.size > MAX_IMAGE_BYTES || !current.isFile()) continue;
       bytes = await handle.readFile();
     } finally { await handle.close(); }
-    if (!hasValidImageSignature(bytes, photo.mimeType)) continue;
+    if (!hasValidImageSignature(bytes, photo.mimeType) || isTinyBlurThumbnail(bytes)) continue;
     const prior = await prisma.leadMedia.findUnique({
       where: { leadId_position: { leadId, position } },
       select: { id: true, ready: true, content: true },
@@ -137,6 +137,22 @@ export async function attachLeadVideos(leadId: string, message: PhotoMessage) {
 export async function cleanupLeadMedia(now = new Date()) {
   const stale = new Date(now.getTime() - 3600_000);
   const archiveCutoff = new Date(now.getTime() - 2 * 3600_000);
+  try {
+    const smallCandidates = await prisma.leadMedia.findMany({
+      where: { leadId: { not: null }, mimeType: { not: 'video/mp4' }, bytes: { lt: 20_000 } },
+      select: { id: true, content: true },
+      take: 200,
+      orderBy: { createdAt: 'desc' },
+    });
+    const blurIds = smallCandidates
+      .filter((row) => row.content && isTinyBlurThumbnail(new Uint8Array(row.content)))
+      .map((row) => row.id);
+    if (blurIds.length > 0) {
+      await prisma.leadMedia.updateMany({ where: { id: { in: blurIds } }, data: { leadId: null } });
+    }
+  } catch {
+    // В тестовых окружениях без полного клиента БД пропускаем автоочистку мини-заглушек.
+  }
   await prisma.leadMedia.updateMany({ where: { ready: false, createdAt: { lt: stale } }, data: { leadId: null } });
   await prisma.leadMedia.updateMany({
     where: {

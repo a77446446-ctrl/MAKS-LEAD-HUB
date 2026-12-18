@@ -5,7 +5,7 @@ import { NextResponse } from 'next/server';
 import { AuthenticationError, requireCurrentUser } from '@/lib/auth/current-user';
 import { prisma } from '@/lib/prisma';
 import { MEDIA_KEY, MAX_VIDEO_BYTES, mediaPath, mediaRoot } from '@/lib/lead-media';
-import { MAX_IMAGE_BYTES, hasValidImageSignature } from '@/lib/image-upload';
+import { MAX_IMAGE_BYTES, hasValidImageSignature, isTinyBlurThumbnail } from '@/lib/image-upload';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -20,7 +20,7 @@ function isValidMediaPayload(bytes: Uint8Array, expectedBytes: number, mimeType:
   const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
   return video
     ? buffer.length >= 12 && buffer.toString('ascii', 4, 8) === 'ftyp'
-    : hasValidImageSignature(buffer, mimeType);
+    : hasValidImageSignature(buffer, mimeType) && !isTinyBlurThumbnail(buffer);
 }
 
 async function restoreDiskCache(id: string, bytes: Uint8Array): Promise<void> {

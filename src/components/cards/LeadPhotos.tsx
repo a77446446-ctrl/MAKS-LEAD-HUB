@@ -25,12 +25,12 @@ export function LeadPhotos({ photos }: { photos?: { id: string; mimeType?: strin
   return <div className="mb-3 space-y-2" aria-label="Медиа исходного сообщения">
     {images.length === 1 && (
       <button type="button" aria-haspopup="dialog" aria-label="Увеличить фото 1"
-        className="block w-full cursor-zoom-in overflow-hidden border border-black/15 bg-zinc-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+        className="block w-full cursor-zoom-in overflow-hidden border border-black/15 bg-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
         onClick={() => openPhoto(0)}>
         {/* Фотография защищена сессией и загружается напрямую с того же сайта. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={mediaUrl(images[0].id)} alt="Фотография 1 из сообщения" loading="lazy" decoding="async"
-          className="max-h-64 w-full object-contain" onError={() => removeFailed(images[0].id)} />
+          className="block h-auto max-h-[36rem] w-full object-cover" onError={() => removeFailed(images[0].id)} />
       </button>
     )}
 
@@ -38,7 +38,7 @@ export function LeadPhotos({ photos }: { photos?: { id: string; mimeType?: strin
       <div className="grid grid-cols-2 gap-1.5">
         {images.map((photo, index) => (
           <button key={photo.id} type="button" aria-haspopup="dialog" aria-label={`Увеличить фото ${index + 1}`}
-            className="block h-44 w-full cursor-zoom-in overflow-hidden border border-black/15 bg-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+            className="block h-56 w-full cursor-zoom-in overflow-hidden border border-black/15 bg-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
             onClick={() => openPhoto(index)}>
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={mediaUrl(photo.id)} alt={`Фотография ${index + 1} из сообщения`} loading="lazy" decoding="async"
@@ -49,7 +49,7 @@ export function LeadPhotos({ photos }: { photos?: { id: string; mimeType?: strin
     )}
 
     {images.length >= 3 && (
-      <div className="grid h-48 grid-cols-[2fr_1fr] gap-1.5">
+      <div className="grid h-64 grid-cols-[2fr_1fr] gap-1.5">
         <button type="button" aria-haspopup="dialog" aria-label="Увеличить фото 1"
           className="block h-full w-full cursor-zoom-in overflow-hidden border border-black/15 bg-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
           onClick={() => openPhoto(0)}>

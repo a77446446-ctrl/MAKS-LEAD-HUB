@@ -410,15 +410,14 @@ async function enrichExistingLead(
       })).catch(() => {});
     }
   }
-  if (existing.category.capturePhotos) {
-    if (message.photos?.length) {
-      try {
-        await attachLeadPhotos(existing.id, message);
-      } catch {
-        pushLog(logs, `[${chatTitle}] Не удалось дополнить фото лида`, 'error');
+  if (existing.category.capturePhotos && message.photos?.length) {
+    try {
+      await attachLeadPhotos(existing.id, message);
+      if (!existing.media?.length) {
+        pushLog(logs, `[${chatTitle}] Фотография добавлена к объявлению`);
       }
-    } else if (message.photoError && !existing.media?.length) {
-      pushLog(logs, `[${chatTitle}] Фото MAX: ${message.photoError}`, 'error');
+    } catch {
+      pushLog(logs, `[${chatTitle}] Не удалось дополнить фото лида`, 'error');
     }
   }
 }
@@ -641,22 +640,38 @@ function shortTextHash(text: string): string {
   return createHash('sha256').update(normalized, 'utf8').digest('hex').slice(0, 16);
 }
 
-async function collectSkipPhotoHashes(chatUrl: string): Promise<string> {
+async function collectSkipPhotoEnv(chatUrl: string): Promise<Record<string, string>> {
   try {
-    const recentLeads = await prisma.lead.findMany({
-      where: { sourceChat: chatUrl },
-      orderBy: { createdAt: 'desc' },
-      take: 160,
-      select: {
-        rawText: true,
-        status: true,
-        moderationReason: true,
-        deletedAt: true,
-        category: { select: { capturePhotos: true } },
-        media: { where: { ready: true }, select: { id: true }, take: 1 },
-      },
-    });
+    const [recentLeads, seenMessages] = await Promise.all([
+      prisma.lead.findMany({
+        where: { sourceChat: chatUrl },
+        orderBy: { createdAt: 'desc' },
+        take: 160,
+        select: {
+          rawText: true,
+          fingerprint: true,
+          status: true,
+          moderationReason: true,
+          deletedAt: true,
+          category: { select: { capturePhotos: true } },
+          media: { where: { ready: true }, select: { id: true }, take: 1 },
+        },
+      }),
+      typeof prisma.parserSeenMessage?.findMany === 'function'
+        ? prisma.parserSeenMessage.findMany({
+            where: { sourceChat: chatUrl },
+            orderBy: { firstSeenAt: 'desc' },
+            take: 300,
+            select: { fingerprint: true },
+          })
+        : Promise.resolve([]),
+    ]);
     const hashes = new Set<string>();
+    const fingerprints = new Set<string>();
+    for (const seen of seenMessages) {
+      const fp = typeof seen.fingerprint === 'string' ? seen.fingerprint.trim().slice(0, 16) : '';
+      if (fp.length === 16 && fingerprints.size < 360) fingerprints.add(fp);
+    }
     for (const row of recentLeads) {
       const noPhotoNeeded = Boolean(row.deletedAt)
         || row.status === 'SPAM'
@@ -664,26 +679,29 @@ async function collectSkipPhotoHashes(chatUrl: string): Promise<string> {
         || !row.category.capturePhotos
         || row.media.length > 0;
       if (!noPhotoNeeded) continue;
+      if (typeof row.fingerprint === 'string' && row.fingerprint.trim().length >= 16 && fingerprints.size < 360) {
+        fingerprints.add(row.fingerprint.trim().slice(0, 16));
+      }
       for (const candidate of [row.rawText, cleanLeadText(row.rawText)]) {
         const hash = shortTextHash(candidate);
         if (hash && hashes.size < 260) hashes.add(hash);
       }
     }
-    return [...hashes].join(',');
+    const env: Record<string, string> = { PARSER_SKIP_CHAT_URL: chatUrl };
+    if (hashes.size > 0) env.PARSER_SKIP_PHOTO_HASHES = [...hashes].join(',');
+    if (fingerprints.size > 0) env.PARSER_SKIP_FINGERPRINTS = [...fingerprints].join(',');
+    return env;
   } catch {
-    return '';
+    return {};
   }
 }
 
-async function runPlaywrightParse(chatUrl: string, account: ParserAccount): Promise<WorkerResult> {
+async function runPlaywrightParse(chatUrl: string, account: ParserAccount, parseAll = true): Promise<WorkerResult> {
   const mediaEnv = await photoCaptureEnvironment();
-  let skipPhotoHashes = '';
+  let skipEnv: Record<string, string> = {};
   if (mediaEnv.PARSER_CAPTURE_PHOTOS === "1") {
-    const [, hashes] = await Promise.all([
-      cleanupLeadMedia().catch(() => console.error("[МЕДИА] Очистка временно недоступна")),
-      collectSkipPhotoHashes(chatUrl),
-    ]);
-    skipPhotoHashes = hashes;
+    await cleanupLeadMedia().catch(() => console.error("[МЕДИА] Очистка временно недоступна"));
+    skipEnv = await collectSkipPhotoEnv(chatUrl);
   }
   return new Promise((resolve) => {
     const scriptPath = path.join(process.cwd(), 'scripts', 'parser_worker.py');
@@ -704,7 +722,8 @@ async function runPlaywrightParse(chatUrl: string, account: ParserAccount): Prom
       env: {
         ...process.env,
         ...mediaEnv,
-        ...(skipPhotoHashes ? { PARSER_SKIP_PHOTO_HASHES: skipPhotoHashes } : {}),
+        ...skipEnv,
+        ...(!parseAll ? { PARSER_TARGETED_ONLY: '1' } : {}),
         PARSER_WORKER_TIMEOUT_MS: String(timeoutMs),
         PYTHONIOENCODING: 'utf-8',
         PARSER_PROXY_URL: account.proxyUrl || 'direct',
@@ -848,7 +867,7 @@ async function syncWithoutLease(leaseToken: string, trigger?: 'auto' | 'manual')
         accountIndex %= accounts.length;
         const account = accounts[accountIndex];
         await refreshParserLease(leaseToken);
-        worker = await runPlaywrightParse(chatUrl, account);
+        worker = await runPlaywrightParse(chatUrl, account, item.chat.parseAll);
         try {
           await persistParserSessionFile(account.id, account.sessionFile.replace(/\.json$/i, ''));
         } catch (error) {
