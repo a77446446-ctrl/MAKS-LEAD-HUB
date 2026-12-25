@@ -6,9 +6,11 @@ import {
   getDetectiveRunState,
   getDetectiveSettings,
   hasActiveMaxAccountForDiscovery,
+  hasDetectiveVkToken,
   importBulkTargetChats,
   resetDetectiveRunLock,
   saveDetectiveSettings,
+  saveDetectiveVkToken,
 } from '@/services/chat-discovery';
 
 export const runtime = 'nodejs';
@@ -17,14 +19,15 @@ const STATUSES = new Set(['PENDING', 'ACTIVE', 'REJECTED']);
 export async function GET() {
   const denied = await adminGuard();
   if (denied) return denied;
-  const [chats, runs, settings, hasActiveAccount, runState] = await Promise.all([
+  const [chats, runs, settings, hasActiveAccount, runState, hasVkToken] = await Promise.all([
     prisma.targetChat.findMany({ orderBy: [{ active: 'desc' }, { lastDiscoveredAt: 'desc' }], take: 500 }),
     prisma.discoveryRun.findMany({ orderBy: { startedAt: 'desc' }, take: 20 }),
     getDetectiveSettings(),
     hasActiveMaxAccountForDiscovery(),
     getDetectiveRunState(),
+    hasDetectiveVkToken(),
   ]);
-  return NextResponse.json({ chats, runs, settings, hasActiveAccount, runState });
+  return NextResponse.json({ chats, runs, settings, hasActiveAccount, runState, hasVkToken });
 }
 
 export async function POST(request: Request) {
@@ -43,7 +46,14 @@ export async function POST(request: Request) {
       excludeNews?: unknown;
       excludeMasterCards?: unknown;
       onlyOrderKeywords?: unknown;
+      onlyGroupChats?: unknown;
+      vkToken?: unknown;
     };
+
+    if (body.action === 'saveVkToken') {
+      const hasVkToken = await saveDetectiveVkToken(body.vkToken);
+      return NextResponse.json({ hasVkToken });
+    }
 
     if (body.action === 'resetRun') {
       await resetDetectiveRunLock();
@@ -58,6 +68,7 @@ export async function POST(request: Request) {
         excludeNews: typeof body.excludeNews === 'boolean' ? body.excludeNews : undefined,
         excludeMasterCards: typeof body.excludeMasterCards === 'boolean' ? body.excludeMasterCards : undefined,
         onlyOrderKeywords: typeof body.onlyOrderKeywords === 'boolean' ? body.onlyOrderKeywords : undefined,
+        onlyGroupChats: typeof body.onlyGroupChats === 'boolean' ? body.onlyGroupChats : undefined,
       });
       return NextResponse.json({ settings });
     }

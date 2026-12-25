@@ -80,4 +80,7 @@ test('поиск внутри MAX изолирован от parser_worker и н�
   assert.match(service, /excludeNews/);
   assert.match(service, /excludeMasterCards/);
   assert.match(service, /onlyOrderKeywords/);
+  assert.match(service, /onlyGroupChats/);
+  assert.match(service, /saveDetectiveVkToken/);
+  assert.match(service, /encryptParserSession/);
 });

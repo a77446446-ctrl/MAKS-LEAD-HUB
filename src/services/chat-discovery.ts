@@ -7,7 +7,9 @@ import { prisma } from '@/lib/prisma';
 import { normalizeMaxChatUrl } from '@/lib/max-chat-url';
 import {
   assertSessionId,
+  decryptParserSession,
   decryptProxyUrl,
+  encryptParserSession,
   parserSessionDirectory,
   sessionFileExists,
   synchronizeParserSessionFiles,
@@ -18,6 +20,7 @@ const GOOGLE_URL = 'https://customsearch.googleapis.com/customsearch/v1';
 const VK_URL = 'https://api.vk.com/method/newsfeed.search';
 const LEASE_ID = 'max-chat-discovery';
 const DETECTIVE_SETTINGS_KEY = 'max_detective_settings';
+const DETECTIVE_VK_TOKEN_KEY = 'max_detective_vk_token_encrypted';
 const URL_PATTERN = /(?:https?:\/\/)?(?:web\.)?max\.ru\/[\p{L}\p{N}._~!$&()*+,;=:@%/?#-]+/giu;
 const BLOCKED_PATHS = new Set(['login', 'download', 'support', 'privacy', 'terms', 'about', 'u', 'a', 'settings', 'calls', 'contacts']);
 const DEFAULT_QUERIES = [
@@ -38,6 +41,7 @@ export type DetectiveFilterSettings = {
   excludeNews: boolean;
   excludeMasterCards: boolean;
   onlyOrderKeywords: boolean;
+  onlyGroupChats: boolean;
 };
 
 export type DetectiveSettings = DetectiveFilterSettings & {
@@ -50,6 +54,7 @@ const DEFAULT_FILTERS: DetectiveFilterSettings = {
   excludeNews: true,
   excludeMasterCards: true,
   onlyOrderKeywords: false,
+  onlyGroupChats: true,
 };
 
 const NEWS_TITLE_RE = /(?:^|[\s|•/—-])(?:новости|чп|дтп|сми|происшеств\w*|афиша|погода|гороскоп|политика|криминал)(?:$|[\s|•/—-])/iu;
@@ -57,9 +62,12 @@ const MASTER_CARD_TITLE_RE = /(?:фотоотч[её]т|портфолио|ук�
 const ORDER_COMMUNITY_TITLE_RE = /(?:чат|сосед\w*|жител\w*|жк|снт|днп|кп|пос[её]л\w*|новостройк\w*|объявлен\w*|барахолк\w*|доска|подслушано|шабашк\w*|подработк\w*|заказ\w*|услуг\w*|биржа|поиск|разнорабоч\w*|ваканси\w*)/iu;
 
 export function matchesDetectiveFilters(
-  item: { name: string | null; members: number },
+  item: { url?: string; name: string | null; members: number },
   filters: DetectiveFilterSettings,
 ): boolean {
+  if (filters.onlyGroupChats && item.url && !/\/join\//i.test(item.url)) {
+    return false;
+  }
   const minMembers = Math.max(0, Math.min(100_000, Math.trunc(filters.minMembers || 0)));
   if (minMembers > 0 && item.members > 0 && item.members < minMembers) {
     return false;
@@ -149,6 +157,7 @@ export async function getDetectiveSettings(): Promise<DetectiveSettings> {
         excludeNews: typeof parsed?.excludeNews === 'boolean' ? parsed.excludeNews : DEFAULT_FILTERS.excludeNews,
         excludeMasterCards: typeof parsed?.excludeMasterCards === 'boolean' ? parsed.excludeMasterCards : DEFAULT_FILTERS.excludeMasterCards,
         onlyOrderKeywords: typeof parsed?.onlyOrderKeywords === 'boolean' ? parsed.onlyOrderKeywords : DEFAULT_FILTERS.onlyOrderKeywords,
+        onlyGroupChats: typeof parsed?.onlyGroupChats === 'boolean' ? parsed.onlyGroupChats : DEFAULT_FILTERS.onlyGroupChats,
       };
     }
   } catch {
@@ -164,6 +173,7 @@ export async function saveDetectiveSettings(input: {
   excludeNews?: unknown;
   excludeMasterCards?: unknown;
   onlyOrderKeywords?: unknown;
+  onlyGroupChats?: unknown;
 }): Promise<DetectiveSettings> {
   const current = await getDetectiveSettings();
   const nextQueries = input.queries !== undefined ? normalizeDetectiveQueries(input.queries) : current.queries;
@@ -174,6 +184,7 @@ export async function saveDetectiveSettings(input: {
     excludeNews: typeof input.excludeNews === 'boolean' ? input.excludeNews : current.excludeNews,
     excludeMasterCards: typeof input.excludeMasterCards === 'boolean' ? input.excludeMasterCards : current.excludeMasterCards,
     onlyOrderKeywords: typeof input.onlyOrderKeywords === 'boolean' ? input.onlyOrderKeywords : current.onlyOrderKeywords,
+    onlyGroupChats: typeof input.onlyGroupChats === 'boolean' ? input.onlyGroupChats : current.onlyGroupChats,
   };
   await prisma.setting.upsert({
     where: { key: DETECTIVE_SETTINGS_KEY },
@@ -181,6 +192,41 @@ export async function saveDetectiveSettings(input: {
     update: { value: JSON.stringify(next) },
   });
   return next;
+}
+
+async function resolveDetectiveVkToken(): Promise<string | null> {
+  try {
+    const row = await prisma.setting.findUnique({ where: { key: DETECTIVE_VK_TOKEN_KEY } });
+    if (row?.value) {
+      const clear = decryptParserSession(row.value).trim();
+      if (clear) return clear;
+    }
+  } catch {
+    // Фолбэк на переменную окружения.
+  }
+  return process.env.DISCOVERY_VK_TOKEN?.trim() || null;
+}
+
+export async function hasDetectiveVkToken(): Promise<boolean> {
+  return Boolean(await resolveDetectiveVkToken());
+}
+
+export async function saveDetectiveVkToken(rawToken: unknown): Promise<boolean> {
+  const clean = typeof rawToken === 'string' ? rawToken.trim() : '';
+  if (!clean) {
+    await prisma.setting.deleteMany({ where: { key: DETECTIVE_VK_TOKEN_KEY } });
+    return false;
+  }
+  if (clean.length < 16 || clean.length > 512 || /\s/.test(clean)) {
+    throw new Error('Некорректный формат токена ВКонтакте');
+  }
+  const encrypted = encryptParserSession(clean);
+  await prisma.setting.upsert({
+    where: { key: DETECTIVE_VK_TOKEN_KEY },
+    create: { key: DETECTIVE_VK_TOKEN_KEY, value: encrypted },
+    update: { value: encrypted },
+  });
+  return true;
 }
 
 export async function hasActiveMaxAccountForDiscovery(): Promise<boolean> {
@@ -246,22 +292,26 @@ async function google(query: string): Promise<Candidate[]> {
   });
 }
 
-async function vk(query: string): Promise<Candidate[]> {
-  const token = process.env.DISCOVERY_VK_TOKEN?.trim();
+async function vk(query: string, filters: DetectiveFilterSettings, explicitToken?: string | null): Promise<Candidate[]> {
+  const token = (explicitToken || process.env.DISCOVERY_VK_TOKEN || '').trim();
   if (!token) return [];
+  const prefix = filters.onlyGroupChats ? 'max.ru/join' : 'max.ru';
+  const scopedQuery = /\bmax\.ru\b/i.test(query) ? query : `${prefix} ${query}`;
   const url = new URL(VK_URL);
-  url.search = new URLSearchParams({ access_token: token, v: process.env.DISCOVERY_VK_API_VERSION || '5.199', q: query, count: '100' }).toString();
+  url.search = new URLSearchParams({ access_token: token, v: process.env.DISCOVERY_VK_API_VERSION || '5.199', q: scopedQuery, count: '100' }).toString();
   const payload = await json(url) as { error?: { error_msg?: unknown }; response?: { items?: unknown[] } };
   if (payload.error) throw new Error(`VK API: ${text(payload.error.error_msg, 200) || 'неизвестная ошибка'}`);
   return (payload.response?.items || []).flatMap((item) => {
     const row = item && typeof item === 'object' ? item as Record<string, unknown> : {};
     const body = text(row.text, 100_000) || '';
-    const source = typeof row.source_id === 'number' && typeof row.id === 'number' ? `https://vk.com/wall${row.source_id}_${row.id}` : null;
-    return fromText(body, { provider: 'VK', name: text(body, 160), source, score: 88 });
+    const source = typeof row.source_id === 'number' && typeof row.id === 'number' ? `VK «${query}» · https://vk.com/wall${row.source_id}_${row.id}` : `VK «${query}»`;
+    const name = text(body, 140);
+    return fromText(body, { provider: 'VK', name, source, score: 80 })
+      .filter((candidate) => matchesDetectiveFilters({ url: candidate.url, name: candidate.name, members: 0 }, filters));
   });
 }
 
-function runMaxWorkerProcess(sessionId: string, queries: string[], proxyUrl: string | null): Promise<MaxWorkerPayload> {
+function runMaxWorkerProcess(sessionId: string, queries: string[], proxyUrl: string | null, onlyGroupChats: boolean): Promise<MaxWorkerPayload> {
   const scriptPath = path.join(process.cwd(), 'scripts', 'max_discovery_worker.py');
   const timeoutMs = envInt('DISCOVERY_MAX_TIMEOUT_MS', 150_000, 20_000, 300_000);
   return new Promise((resolve, reject) => {
@@ -282,6 +332,7 @@ function runMaxWorkerProcess(sessionId: string, queries: string[], proxyUrl: str
         PARSER_SESSIONS_DIR: parserSessionDirectory(),
         PARSER_PROXY_URL: proxyUrl || 'direct',
         DISCOVERY_QUERIES_JSON: JSON.stringify(queries.slice(0, 10)),
+        DISCOVERY_ONLY_GROUP_CHATS: onlyGroupChats ? '1' : '0',
       },
       shell: false,
       windowsHide: true,
@@ -375,7 +426,7 @@ async function runMaxInternalDiscovery(queries: string[], filters: DetectiveFilt
     proxyUrl = 'direct';
   }
 
-  const payload = await runMaxWorkerProcess(chosenSessionId, queries, proxyUrl);
+  const payload = await runMaxWorkerProcess(chosenSessionId, queries, proxyUrl, filters.onlyGroupChats);
   const queriesRun = typeof payload.queries_run === 'number' && Number.isFinite(payload.queries_run)
     ? Math.max(0, Math.min(20, Math.trunc(payload.queries_run)))
     : 0;
@@ -391,7 +442,7 @@ async function runMaxInternalDiscovery(queries: string[], filters: DetectiveFilt
       const members = typeof item.members === 'number' && Number.isFinite(item.members) && item.members > 0
         ? Math.trunc(item.members)
         : 0;
-      if (!matchesDetectiveFilters({ name, members }, filters)) {
+      if (!matchesDetectiveFilters({ url: normalizedUrl, name, members }, filters)) {
         filteredOut++;
         continue;
       }
@@ -518,6 +569,7 @@ export async function runChatDiscovery(options?: {
   excludeNews?: boolean;
   excludeMasterCards?: boolean;
   onlyOrderKeywords?: boolean;
+  onlyGroupChats?: boolean;
 }): Promise<DiscoveryResult> {
   const lease = await acquireLease();
   if (!lease) return { success: true, skipped: true, message: 'Поиск уже выполняется', queries: 0, candidates: 0, inserted: 0, activated: 0, updated: 0, errors: [] };
@@ -534,10 +586,12 @@ export async function runChatDiscovery(options?: {
       excludeNews: typeof options?.excludeNews === 'boolean' ? options.excludeNews : saved.excludeNews,
       excludeMasterCards: typeof options?.excludeMasterCards === 'boolean' ? options.excludeMasterCards : saved.excludeMasterCards,
       onlyOrderKeywords: typeof options?.onlyOrderKeywords === 'boolean' ? options.onlyOrderKeywords : saved.onlyOrderKeywords,
+      onlyGroupChats: typeof options?.onlyGroupChats === 'boolean' ? options.onlyGroupChats : saved.onlyGroupChats,
     };
 
     const googleEnabled = Boolean(process.env.DISCOVERY_GOOGLE_API_KEY && process.env.DISCOVERY_GOOGLE_CX);
-    const vkEnabled = Boolean(process.env.DISCOVERY_VK_TOKEN);
+    const vkToken = await resolveDetectiveVkToken();
+    const vkEnabled = Boolean(vkToken);
     const providerLabel = useMaxSearch
       ? (googleEnabled || vkEnabled ? 'MAX+API' : 'MAX')
       : 'ALL';
@@ -561,7 +615,7 @@ export async function runChatDiscovery(options?: {
 
     for (const query of queries) {
       if (googleEnabled) { stats.queries++; try { candidates.push(...await google(query)); } catch (e) { stats.errors.push(`Google: ${safeError(e)}`); } }
-      if (vkEnabled) { stats.queries++; try { candidates.push(...await vk(query)); } catch (e) { stats.errors.push(`VK: ${safeError(e)}`); } }
+      if (vkEnabled) { stats.queries++; try { candidates.push(...await vk(query, filters, vkToken)); } catch (e) { stats.errors.push(`VK: ${safeError(e)}`); } }
     }
 
     stats.skipped = !useMaxSearch && !googleEnabled && !vkEnabled && candidates.length === 0;

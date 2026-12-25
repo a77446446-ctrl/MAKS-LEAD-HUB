@@ -52,6 +52,7 @@ type DetectiveSettings = {
   excludeNews: boolean;
   excludeMasterCards: boolean;
   onlyOrderKeywords: boolean;
+  onlyGroupChats: boolean;
 };
 
 type FilterTab = 'ALL' | 'PENDING' | 'ACTIVE' | 'REJECTED';
@@ -160,12 +161,16 @@ export default function DiscoveryPage() {
   const [chats, setChats] = useState<Chat[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
   const [hasActiveAccount, setHasActiveAccount] = useState(true);
+  const [hasVkToken, setHasVkToken] = useState(false);
+  const [vkTokenInput, setVkTokenInput] = useState('');
+  const [savingVkToken, setSavingVkToken] = useState(false);
   const [queriesText, setQueriesText] = useState('');
   const [useMaxSearch, setUseMaxSearch] = useState(true);
   const [minMembers, setMinMembers] = useState(300);
   const [excludeNews, setExcludeNews] = useState(true);
   const [excludeMasterCards, setExcludeMasterCards] = useState(true);
   const [onlyOrderKeywords, setOnlyOrderKeywords] = useState(false);
+  const [onlyGroupChats, setOnlyGroupChats] = useState(true);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
 
   const [manualInput, setManualInput] = useState('');
@@ -191,11 +196,13 @@ export default function DiscoveryPage() {
         runs: Run[];
         settings?: DetectiveSettings;
         hasActiveAccount?: boolean;
+        hasVkToken?: boolean;
         runState?: { running: boolean; startedAt: string | null };
       };
       setChats(data.chats);
       setRuns(data.runs);
       if (typeof data.hasActiveAccount === 'boolean') setHasActiveAccount(data.hasActiveAccount);
+      if (typeof data.hasVkToken === 'boolean') setHasVkToken(data.hasVkToken);
       if (data.runState) {
         setRunning(data.runState.running);
         setRunStartedAt(data.runState.startedAt);
@@ -207,6 +214,7 @@ export default function DiscoveryPage() {
         setExcludeNews(data.settings.excludeNews ?? true);
         setExcludeMasterCards(data.settings.excludeMasterCards ?? true);
         setOnlyOrderKeywords(data.settings.onlyOrderKeywords ?? false);
+        setOnlyGroupChats(data.settings.onlyGroupChats ?? true);
         setSettingsLoaded(true);
       }
       setError('');
@@ -296,6 +304,7 @@ export default function DiscoveryPage() {
           excludeNews,
           excludeMasterCards,
           onlyOrderKeywords,
+          onlyGroupChats,
         }),
       });
       const data = await response.json() as { settings?: DetectiveSettings; error?: string };
@@ -307,6 +316,7 @@ export default function DiscoveryPage() {
         setExcludeNews(data.settings.excludeNews);
         setExcludeMasterCards(data.settings.excludeMasterCards);
         setOnlyOrderKeywords(data.settings.onlyOrderKeywords);
+        setOnlyGroupChats(data.settings.onlyGroupChats);
       }
       setNotice('Запросы и фильтры отбора сохранены');
     } catch (reason) {
@@ -333,6 +343,7 @@ export default function DiscoveryPage() {
           excludeNews,
           excludeMasterCards,
           onlyOrderKeywords,
+          onlyGroupChats,
           async: true,
         }),
       });
@@ -348,6 +359,28 @@ export default function DiscoveryPage() {
       setRunning(false);
       setRunStartedAt(null);
       setError(reason instanceof Error ? reason.message : 'Ошибка поиска');
+    }
+  };
+
+  const saveVkToken = async (clear = false) => {
+    setSavingVkToken(true);
+    setError('');
+    setNotice('');
+    try {
+      const response = await fetch('/api/admin/discovery/chats', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'saveVkToken', vkToken: clear ? '' : vkTokenInput }),
+      });
+      const data = await response.json() as { hasVkToken?: boolean; error?: string };
+      if (!response.ok) throw new Error(data.error || 'Не удалось сохранить токен ВКонтакте');
+      setHasVkToken(Boolean(data.hasVkToken));
+      setVkTokenInput('');
+      setNotice(clear ? 'Токен ВКонтакте удалён' : 'Токен ВКонтакте сохранён — теперь Детектив будет искать живые чаты (max.ru/join) и по постам ВК');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Ошибка сохранения токена');
+    } finally {
+      setSavingVkToken(false);
     }
   };
 
@@ -618,6 +651,20 @@ export default function DiscoveryPage() {
             </div>
 
             <div className="grid gap-2 sm:grid-cols-2">
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-accent/40 bg-accent/5 p-2.5 text-xs text-white sm:col-span-2">
+                <input
+                  type="checkbox"
+                  checked={onlyGroupChats}
+                  onChange={(event) => setOnlyGroupChats(event.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-zinc-600 bg-zinc-950 accent-yellow-400"
+                />
+                <span>
+                  <strong className="text-accent">Только живые общие чаты (max.ru/join/...), без админских каналов</strong>
+                  <span className="mt-0.5 block text-[11px] text-zinc-300">
+                    Отсекает рекламные каналы с кнопкой «Подписаться» и ищет именно пригласительные ссылки в общие чаты жильцов (в описаниях и закрепах каналов MAX и в постах ВКонтакте).
+                  </span>
+                </span>
+              </label>
               <label className="flex cursor-pointer items-start gap-2.5 text-xs text-zinc-200">
                 <input
                   type="checkbox"
@@ -647,6 +694,45 @@ export default function DiscoveryPage() {
               </label>
             </div>
           </div>
+
+          <details className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 text-xs">
+            <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 font-bold text-zinc-200">
+              <span>Поиск закрытых живых чатов (max.ru/join) через ВКонтакте</span>
+              <span className={`rounded border px-2 py-0.5 text-[10px] uppercase ${hasVkToken ? 'border-emerald-700 bg-emerald-950/60 text-emerald-300' : 'border-zinc-700 bg-zinc-900 text-zinc-400'}`}>
+                {hasVkToken ? 'Подключён' : 'Не подключён'}
+              </span>
+            </summary>
+            <p className="mt-2 text-zinc-400">
+              Обычные домовые чаты ЖК и СНТ не видны в поиске MAX, но их пригласительные ссылки массово публикуют в группах ВКонтакте. Вставьте сервисный ключ доступа (токен) ВКонтакте — он сохранится в зашифрованном виде, и Детектив будет сам искать посты с max.ru/join по вашим запросам.
+            </p>
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
+              <input
+                type="password"
+                value={vkTokenInput}
+                onChange={(event) => setVkTokenInput(event.target.value)}
+                placeholder={hasVkToken ? 'Токен уже сохранён (введите новый, чтобы заменить)' : 'Вставьте токен ВКонтакте…'}
+                className="min-h-10 min-w-[220px] flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-accent focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={savingVkToken || !vkTokenInput.trim()}
+                onClick={() => void saveVkToken(false)}
+                className="min-h-10 rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 text-xs font-bold uppercase text-white hover:border-accent disabled:opacity-50"
+              >
+                Сохранить токен
+              </button>
+              {hasVkToken && (
+                <button
+                  type="button"
+                  disabled={savingVkToken}
+                  onClick={() => void saveVkToken(true)}
+                  className="min-h-10 rounded-lg border border-red-800/80 bg-red-950/40 px-3 text-xs font-bold uppercase text-red-300 hover:bg-red-900/40 disabled:opacity-50"
+                >
+                  Удалить
+                </button>
+              )}
+            </div>
+          </details>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <label className="flex cursor-pointer items-center gap-2.5 text-sm text-zinc-200">

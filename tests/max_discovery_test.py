@@ -93,6 +93,14 @@ MOCK_SEARCH_HTML = """<!doctype html>
           const card = document.createElement('div');
           card.className = 'SearchResultItem';
           card.innerHTML = `<div>${it.title} ${it.time}</div><div>${it.handle} ${it.members}</div>`;
+          card.addEventListener('click', () => {
+            header.style.display = 'block';
+            titleEl.textContent = it.title;
+            subEl.textContent = it.members;
+            infoEl.innerHTML = it.handle === '@channel_Shchelkovo'
+              ? '<p>Наш общий чат жильцов: <a href="https://max.ru/join/shchelkovo_live_chat">Вступить</a></p>'
+              : '';
+          });
           results.appendChild(card);
         }
       } else if (q.toLowerCase().includes('снт')) {
@@ -238,6 +246,7 @@ class MaxDiscoveryWorkerTest(unittest.TestCase):
 
                 os.environ["PARSER_SESSIONS_DIR"] = tmpdir
                 os.environ["DISCOVERY_QUERY_PAUSE_MS"] = "500"
+                os.environ["DISCOVERY_ONLY_GROUP_CHATS"] = "1"
 
                 res = worker.run_discovery("detective_test", ["ЖК Москва", "Подслушано", "СНТ Берёзка"], base_url=base_url)
 
@@ -250,6 +259,7 @@ class MaxDiscoveryWorkerTest(unittest.TestCase):
                 self.assertEqual(by_url["https://max.ru/kp_lesnoy"]["members"], 1450)
                 self.assertIn("https://max.ru/channel_Shchelkovo", by_url)
                 self.assertEqual(by_url["https://max.ru/channel_Shchelkovo"]["members"], 2245)
+                self.assertIn("https://max.ru/join/shchelkovo_live_chat", by_url)
                 self.assertIn("https://max.ru/jhk_moscow", by_url)
                 self.assertEqual(by_url["https://max.ru/jhk_moscow"]["members"], 15700)
                 self.assertNotIn("https://max.ru/spam_helper_bot", by_url)
@@ -273,6 +283,7 @@ class MaxDiscoveryWorkerTest(unittest.TestCase):
                 os.environ.pop("DISCOVERY_QUERY_PAUSE_MS", None)
             else:
                 os.environ["DISCOVERY_QUERY_PAUSE_MS"] = old_pause
+            os.environ.pop("DISCOVERY_ONLY_GROUP_CHATS", None)
 
     def test_playwright_discovery_detects_auth_required(self):
         server, base_url = _start_mock_server("login")

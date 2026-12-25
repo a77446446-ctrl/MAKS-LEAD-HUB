@@ -404,6 +404,123 @@ def _sidebar_preview_text(page):
         return ""
 
 
+def _extract_join_links_from_open_chat(page, query, parent_title, found_map):
+    """Ищет пригласительные ссылки на живые общие чаты (max.ru/join/...) в открытом канале, закрепе и «Инфо»."""
+    found_before = len(found_map)
+
+    def scan_visible():
+        raw_links = page.evaluate("""() => {
+          const found = [];
+          const seen = new Set();
+          for (const a of document.querySelectorAll('a[href*="max.ru/join/"]')) {
+            const href = a.href || a.getAttribute('href') || '';
+            if (href && !seen.has(href)) { seen.add(href); found.push(href); }
+          }
+          const rightText = Array.from(document.querySelectorAll('main, [class*="Chat" i], [class*="Message" i], [class*="Info" i], [class*="Modal" i], [class*="Dialog" i]'))
+            .map(el => el.innerText || '')
+            .join('\\n')
+            .slice(0, 40000);
+          const matches = rightText.match(/https?:\\/\\/(?:web\\.)?max\\.ru\\/join\\/[A-Za-z0-9_=-]{6,120}/gi) || [];
+          for (const m of matches) {
+            if (!seen.has(m)) { seen.add(m); found.push(m); }
+          }
+          return found.slice(0, 15);
+        }""")
+        for raw in raw_links or []:
+            url = normalize_public_max_url(raw)
+            if url and "/join/" in url and url not in found_map:
+                found_map[url] = {
+                    "url": url,
+                    "name": f"Чат: {parent_title}"[:140] if parent_title else "Общий чат MAX",
+                    "members": 0,
+                    "query": query,
+                    "is_group_chat": True,
+                }
+
+    scan_visible()
+    if len(found_map) > found_before:
+        return len(found_map) - found_before
+
+    # Открываем «Инфо» кликом по шапке канала справа, чтобы проверить описание канала.
+    header_click = page.evaluate("""() => {
+      const el = document.querySelector('.top-info, .chat-info, .ChatHeader, [class*="ChatHeader" i] [class*="title" i], header h1');
+      if (el) {
+        const box = el.getBoundingClientRect();
+        if (box.width >= 40 && box.height >= 16 && box.left >= 340) {
+          return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
+        }
+      }
+      const topEl = document.elementFromPoint(580, 32);
+      if (topEl) {
+        const box = topEl.getBoundingClientRect();
+        if (box.top < 80 && box.left > 340 && box.width > 30) {
+          return { x: Math.round(box.left + Math.min(box.width / 2, 120)), y: Math.round(box.top + box.height / 2) };
+        }
+      }
+      return null;
+    }""")
+    if header_click:
+        try:
+            page.mouse.click(header_click["x"], header_click["y"])
+            page.wait_for_timeout(550)
+            scan_visible()
+        except Exception:
+            pass
+    return len(found_map) - found_before
+
+
+def _harvest_join_links_from_global_cards(page, query, found_map, deadline, max_cards=3):
+    """Открывает первые крупные каналы из «Глобального поиска» и собирает ссылки max.ru/join/... из их описаний/закрепов."""
+    cards = page.evaluate("""(limit) => {
+      let globalTop = null;
+      const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let n;
+      while ((n = w.nextNode())) {
+        const t = (n.nodeValue || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        if (t === 'глобальный поиск' || t.startsWith('глобальный поиск')) {
+          const b = n.parentElement?.getBoundingClientRect();
+          if (b && b.width > 0 && b.height > 0 && b.left < 500 && b.top >= 40) { globalTop = b.bottom; break; }
+        }
+      }
+      if (globalTop === null) return [];
+      const out = [];
+      const seenY = new Set();
+      const w2 = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      while ((n = w2.nextNode())) {
+        const txt = (n.nodeValue || '').trim();
+        if (!txt.startsWith('@')) continue;
+        const el = n.parentElement;
+        if (!el) continue;
+        const b = el.getBoundingClientRect();
+        if (b.left > 520 || b.top < globalTop - 2 || b.bottom > (window.innerHeight || 800) - 20) continue;
+        let card = el;
+        for (let i = 0; i < 6 && card.parentElement; i++) {
+          const cb = card.getBoundingClientRect();
+          if (cb.height >= 40 && cb.height <= 130 && cb.width >= 180) break;
+          card = card.parentElement;
+        }
+        const cb = card.getBoundingClientRect();
+        const yb = Math.round(cb.top / 20);
+        if (seenY.has(yb)) continue;
+        seenY.add(yb);
+        const firstLine = ((card.innerText || '').split(/\\r?\\n/).map(s => s.trim()).find(Boolean) || '').slice(0, 90);
+        out.push({ x: Math.round(cb.left + cb.width / 2), y: Math.round(cb.top + cb.height / 2), title: firstLine });
+        if (out.length >= limit) break;
+      }
+      return out;
+    }""", max_cards)
+
+    for card in cards or []:
+        if time.monotonic() >= deadline - 4:
+            break
+        try:
+            page.mouse.click(card["x"], card["y"])
+            page.wait_for_timeout(700)
+            _extract_join_links_from_open_chat(page, query, card.get("title") or "", found_map)
+        except Exception:
+            continue
+
+
 def _extract_dom_search_links(page, query, found_map):
     rows = page.evaluate("""() => {
       const results = [];
@@ -749,6 +866,11 @@ def run_discovery(session_id, queries, base_url=None):
                             _extract_sidebar_at_results(page, query, found_map)
                         except Exception:
                             break
+
+                # Если включён режим поиска живых чатов, заглядываем в описания/закрепы первых каналов за ссылками max.ru/join/...
+                if has_global and os.environ.get("DISCOVERY_ONLY_GROUP_CHATS") == "1" and time.monotonic() < deadline - 6:
+                    _harvest_join_links_from_global_cards(page, query, found_map, deadline, max_cards=3)
+                    search_input = _find_search_input(page) or search_input
 
                 diagnostics.append({
                     "q": query[:30],

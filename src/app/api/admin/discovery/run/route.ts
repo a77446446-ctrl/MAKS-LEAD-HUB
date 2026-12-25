@@ -15,6 +15,7 @@ export async function POST(request: Request) {
     excludeNews?: boolean;
     excludeMasterCards?: boolean;
     onlyOrderKeywords?: boolean;
+    onlyGroupChats?: boolean;
   } | undefined;
   let runAsync = false;
   try {
@@ -27,6 +28,7 @@ export async function POST(request: Request) {
         excludeNews?: unknown;
         excludeMasterCards?: unknown;
         onlyOrderKeywords?: unknown;
+        onlyGroupChats?: unknown;
         async?: unknown;
       };
       if (body && typeof body === 'object') {
@@ -35,6 +37,7 @@ export async function POST(request: Request) {
         const excludeNews = typeof body.excludeNews === 'boolean' ? body.excludeNews : undefined;
         const excludeMasterCards = typeof body.excludeMasterCards === 'boolean' ? body.excludeMasterCards : undefined;
         const onlyOrderKeywords = typeof body.onlyOrderKeywords === 'boolean' ? body.onlyOrderKeywords : undefined;
+        const onlyGroupChats = typeof body.onlyGroupChats === 'boolean' ? body.onlyGroupChats : undefined;
         if (
           body.queries !== undefined
           || useMaxSearch !== undefined
@@ -42,6 +45,7 @@ export async function POST(request: Request) {
           || excludeNews !== undefined
           || excludeMasterCards !== undefined
           || onlyOrderKeywords !== undefined
+          || onlyGroupChats !== undefined
         ) {
           const saved = await saveDetectiveSettings({
             queries: body.queries,
@@ -50,6 +54,7 @@ export async function POST(request: Request) {
             excludeNews,
             excludeMasterCards,
             onlyOrderKeywords,
+            onlyGroupChats,
           });
           options = {
             queries: saved.queries,
@@ -58,6 +63,7 @@ export async function POST(request: Request) {
             excludeNews: saved.excludeNews,
             excludeMasterCards: saved.excludeMasterCards,
             onlyOrderKeywords: saved.onlyOrderKeywords,
+            onlyGroupChats: saved.onlyGroupChats,
           };
         }
       }
