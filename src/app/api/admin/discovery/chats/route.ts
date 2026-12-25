@@ -27,7 +27,52 @@ export async function GET() {
     getDetectiveRunState(),
     hasDetectiveVkToken(),
   ]);
-  return NextResponse.json({ chats, runs, settings, hasActiveAccount, runState, hasVkToken });
+
+  const candidateUrls = new Set<string>();
+  const urlVariants = (raw: string): string[] => {
+    const clean = raw.trim();
+    const list = [clean];
+    if (clean.startsWith('https://max.ru/')) list.push(clean.replace('https://max.ru/', 'https://web.max.ru/'));
+    else if (clean.startsWith('https://web.max.ru/')) list.push(clean.replace('https://web.max.ru/', 'https://max.ru/'));
+    return list;
+  };
+  for (const chat of chats) {
+    for (const variant of urlVariants(chat.url)) candidateUrls.add(variant);
+  }
+
+  const totalMap = new Map<string, number>();
+  const recentMap = new Map<string, number>();
+  if (candidateUrls.size > 0) {
+    const urlList = [...candidateUrls];
+    const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const [totals, recents] = await Promise.all([
+      prisma.lead.groupBy({
+        by: ['sourceChat'],
+        where: { sourceChat: { in: urlList }, status: { not: 'SPAM' } },
+        _count: { _all: true },
+      }),
+      prisma.lead.groupBy({
+        by: ['sourceChat'],
+        where: { sourceChat: { in: urlList }, status: { not: 'SPAM' }, createdAt: { gte: since24h } },
+        _count: { _all: true },
+      }),
+    ]);
+    for (const row of totals) {
+      if (row.sourceChat) totalMap.set(row.sourceChat, row._count._all);
+    }
+    for (const row of recents) {
+      if (row.sourceChat) recentMap.set(row.sourceChat, row._count._all);
+    }
+  }
+
+  const enrichedChats = chats.map((chat) => {
+    const variants = urlVariants(chat.url);
+    const leadsTotal = variants.reduce((sum, u) => sum + (totalMap.get(u) || 0), 0);
+    const leads24h = variants.reduce((sum, u) => sum + (recentMap.get(u) || 0), 0);
+    return { ...chat, leadsTotal, leads24h };
+  });
+
+  return NextResponse.json({ chats: enrichedChats, runs, settings, hasActiveAccount, runState, hasVkToken });
 }
 
 export async function POST(request: Request) {

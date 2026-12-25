@@ -31,6 +31,8 @@ type Chat = {
   lastDiscoveredAt: string;
   lastCheckedAt: string | null;
   lastError: string | null;
+  leadsTotal?: number;
+  leads24h?: number;
 };
 
 type Run = {
@@ -971,6 +973,20 @@ export default function DiscoveryPage() {
                       {chat.discoveredFrom ? `${chat.discoveredFrom} · ` : ''}
                       Совпадений {chat.discoveryCount} · {new Date(chat.lastDiscoveredAt).toLocaleString('ru-RU')}
                     </p>
+                    {(chat.active || chat.lastCheckedAt || (chat.leadsTotal ?? 0) > 0) && (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-[11px]">
+                        <span className="text-zinc-300">
+                          Последний парсинг:{' '}
+                          <strong className="text-white">
+                            {chat.lastCheckedAt ? new Date(chat.lastCheckedAt).toLocaleString('ru-RU') : 'ещё не проверялся'}
+                          </strong>
+                        </span>
+                        <span className="text-emerald-300">
+                          Собрано заявок: <strong>{chat.leadsTotal ?? 0}</strong>
+                          {(chat.leads24h ?? 0) > 0 ? ` (+${chat.leads24h} за 24 ч)` : ''}
+                        </span>
+                      </div>
+                    )}
                     {chat.lastError && <p className="text-xs text-red-300">{chat.lastError}</p>}
                   </div>
 
