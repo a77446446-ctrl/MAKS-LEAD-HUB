@@ -76,4 +76,8 @@ test('поиск внутри MAX изолирован от parser_worker и н�
   assert.doesNotMatch(service, /prisma\.maksAccount\.(?:update|delete|create)/);
   assert.match(worker, /load_session_readonly/);
   assert.doesNotMatch(worker, /storage_state\s*\(\s*path=/);
+  assert.match(service, /matchesDetectiveFilters/);
+  assert.match(service, /excludeNews/);
+  assert.match(service, /excludeMasterCards/);
+  assert.match(service, /onlyOrderKeywords/);
 });

@@ -8,18 +8,57 @@ export async function POST(request: Request) {
   const denied = await adminGuard();
   if (denied) return denied;
 
-  let options: { queries?: unknown; useMaxSearch?: boolean } | undefined;
+  let options: {
+    queries?: unknown;
+    useMaxSearch?: boolean;
+    minMembers?: number;
+    excludeNews?: boolean;
+    excludeMasterCards?: boolean;
+    onlyOrderKeywords?: boolean;
+  } | undefined;
   let runAsync = false;
   try {
     const raw = await request.text();
     if (raw.trim()) {
-      const body = JSON.parse(raw) as { queries?: unknown; useMaxSearch?: unknown; async?: unknown };
+      const body = JSON.parse(raw) as {
+        queries?: unknown;
+        useMaxSearch?: unknown;
+        minMembers?: unknown;
+        excludeNews?: unknown;
+        excludeMasterCards?: unknown;
+        onlyOrderKeywords?: unknown;
+        async?: unknown;
+      };
       if (body && typeof body === 'object') {
         runAsync = body.async === true;
         const useMaxSearch = typeof body.useMaxSearch === 'boolean' ? body.useMaxSearch : undefined;
-        if (body.queries !== undefined || useMaxSearch !== undefined) {
-          const saved = await saveDetectiveSettings({ queries: body.queries, useMaxSearch });
-          options = { queries: saved.queries, useMaxSearch: saved.useMaxSearch };
+        const excludeNews = typeof body.excludeNews === 'boolean' ? body.excludeNews : undefined;
+        const excludeMasterCards = typeof body.excludeMasterCards === 'boolean' ? body.excludeMasterCards : undefined;
+        const onlyOrderKeywords = typeof body.onlyOrderKeywords === 'boolean' ? body.onlyOrderKeywords : undefined;
+        if (
+          body.queries !== undefined
+          || useMaxSearch !== undefined
+          || body.minMembers !== undefined
+          || excludeNews !== undefined
+          || excludeMasterCards !== undefined
+          || onlyOrderKeywords !== undefined
+        ) {
+          const saved = await saveDetectiveSettings({
+            queries: body.queries,
+            useMaxSearch,
+            minMembers: body.minMembers,
+            excludeNews,
+            excludeMasterCards,
+            onlyOrderKeywords,
+          });
+          options = {
+            queries: saved.queries,
+            useMaxSearch: saved.useMaxSearch,
+            minMembers: saved.minMembers,
+            excludeNews: saved.excludeNews,
+            excludeMasterCards: saved.excludeMasterCards,
+            onlyOrderKeywords: saved.onlyOrderKeywords,
+          };
         }
       }
     }

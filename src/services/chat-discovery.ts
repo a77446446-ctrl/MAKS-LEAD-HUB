@@ -33,10 +33,57 @@ type Provider = 'MAX' | 'GOOGLE' | 'VK' | 'SEED' | 'MANUAL';
 type Candidate = { url: string; name: string | null; provider: Provider; source: string | null; score: number };
 type Stats = { skipped: boolean; queries: number; candidates: number; inserted: number; activated: number; updated: number; errors: string[] };
 export type DiscoveryResult = Stats & { success: boolean; message: string };
-export type DetectiveSettings = {
+export type DetectiveFilterSettings = {
+  minMembers: number;
+  excludeNews: boolean;
+  excludeMasterCards: boolean;
+  onlyOrderKeywords: boolean;
+};
+
+export type DetectiveSettings = DetectiveFilterSettings & {
   queries: string[];
   useMaxSearch: boolean;
 };
+
+const DEFAULT_FILTERS: DetectiveFilterSettings = {
+  minMembers: 300,
+  excludeNews: true,
+  excludeMasterCards: true,
+  onlyOrderKeywords: false,
+};
+
+const NEWS_TITLE_RE = /(?:^|[\s|•/—-])(?:новости|чп|дтп|сми|происшеств\w*|афиша|погода|гороскоп|политика|криминал)(?:$|[\s|•/—-])/iu;
+const MASTER_CARD_TITLE_RE = /(?:фотоотч[её]т|портфолио|укладка\s+плитки|мастер\s+по\s+ремонту|студия\s+ремонта|бригада|застройщик|все\s+о\s+фундаменте|сделаю\s+ремонт|ремонт\s+под\s+ключ)/iu;
+const ORDER_COMMUNITY_TITLE_RE = /(?:чат|сосед\w*|жител\w*|жк|снт|днп|кп|пос[её]л\w*|новостройк\w*|объявлен\w*|барахолк\w*|доска|подслушано|шабашк\w*|подработк\w*|заказ\w*|услуг\w*|биржа|поиск|разнорабоч\w*|ваканси\w*)/iu;
+
+export function matchesDetectiveFilters(
+  item: { name: string | null; members: number },
+  filters: DetectiveFilterSettings,
+): boolean {
+  const minMembers = Math.max(0, Math.min(100_000, Math.trunc(filters.minMembers || 0)));
+  if (minMembers > 0 && item.members > 0 && item.members < minMembers) {
+    return false;
+  }
+  const title = (item.name || '').trim();
+  if (title) {
+    if (filters.excludeNews && NEWS_TITLE_RE.test(title) && !/(?:объявлен|барахолк|подслушано|чат)/iu.test(title)) {
+      return false;
+    }
+    if (filters.excludeMasterCards && MASTER_CARD_TITLE_RE.test(title) && !/(?:заказ|биржа|шабашк|подработк|чат|объявлен)/iu.test(title)) {
+      return false;
+    }
+    if (filters.onlyOrderKeywords && !ORDER_COMMUNITY_TITLE_RE.test(title)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function normalizeMinMembers(value: unknown, fallback: number): number {
+  const num = typeof value === 'number' ? value : Number.parseInt(String(value ?? ''), 10);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.min(50_000, Math.trunc(num)));
+}
 
 type MaxWorkerPayload = {
   status?: string;
@@ -93,25 +140,40 @@ export async function getDetectiveSettings(): Promise<DetectiveSettings> {
   try {
     const row = await prisma.setting.findUnique({ where: { key: DETECTIVE_SETTINGS_KEY } });
     if (row?.value) {
-      const parsed = JSON.parse(row.value) as { queries?: unknown; useMaxSearch?: unknown };
+      const parsed = JSON.parse(row.value) as Partial<DetectiveSettings>;
       const queries = normalizeDetectiveQueries(parsed?.queries);
       return {
         queries: queries.length > 0 ? queries : fallbackQueries,
         useMaxSearch: typeof parsed?.useMaxSearch === 'boolean' ? parsed.useMaxSearch : true,
+        minMembers: normalizeMinMembers(parsed?.minMembers, DEFAULT_FILTERS.minMembers),
+        excludeNews: typeof parsed?.excludeNews === 'boolean' ? parsed.excludeNews : DEFAULT_FILTERS.excludeNews,
+        excludeMasterCards: typeof parsed?.excludeMasterCards === 'boolean' ? parsed.excludeMasterCards : DEFAULT_FILTERS.excludeMasterCards,
+        onlyOrderKeywords: typeof parsed?.onlyOrderKeywords === 'boolean' ? parsed.onlyOrderKeywords : DEFAULT_FILTERS.onlyOrderKeywords,
       };
     }
   } catch {
     // Используем настройки по умолчанию при повреждённом JSON.
   }
-  return { queries: fallbackQueries, useMaxSearch: true };
+  return { queries: fallbackQueries, useMaxSearch: true, ...DEFAULT_FILTERS };
 }
 
-export async function saveDetectiveSettings(input: { queries?: unknown; useMaxSearch?: unknown }): Promise<DetectiveSettings> {
+export async function saveDetectiveSettings(input: {
+  queries?: unknown;
+  useMaxSearch?: unknown;
+  minMembers?: unknown;
+  excludeNews?: unknown;
+  excludeMasterCards?: unknown;
+  onlyOrderKeywords?: unknown;
+}): Promise<DetectiveSettings> {
   const current = await getDetectiveSettings();
   const nextQueries = input.queries !== undefined ? normalizeDetectiveQueries(input.queries) : current.queries;
   const next: DetectiveSettings = {
     queries: nextQueries.length > 0 ? nextQueries : DEFAULT_QUERIES,
     useMaxSearch: typeof input.useMaxSearch === 'boolean' ? input.useMaxSearch : current.useMaxSearch,
+    minMembers: input.minMembers !== undefined ? normalizeMinMembers(input.minMembers, current.minMembers) : current.minMembers,
+    excludeNews: typeof input.excludeNews === 'boolean' ? input.excludeNews : current.excludeNews,
+    excludeMasterCards: typeof input.excludeMasterCards === 'boolean' ? input.excludeMasterCards : current.excludeMasterCards,
+    onlyOrderKeywords: typeof input.onlyOrderKeywords === 'boolean' ? input.onlyOrderKeywords : current.onlyOrderKeywords,
   };
   await prisma.setting.upsert({
     where: { key: DETECTIVE_SETTINGS_KEY },
@@ -265,12 +327,13 @@ function runMaxWorkerProcess(sessionId: string, queries: string[], proxyUrl: str
   });
 }
 
-async function runMaxInternalDiscovery(queries: string[]): Promise<{
+async function runMaxInternalDiscovery(queries: string[], filters: DetectiveFilterSettings): Promise<{
   candidates: Candidate[];
   queriesRun: number;
+  filteredOut: number;
   error: string | null;
 }> {
-  if (queries.length === 0) return { candidates: [], queriesRun: 0, error: null };
+  if (queries.length === 0) return { candidates: [], queriesRun: 0, filteredOut: 0, error: null };
 
   await synchronizeParserSessionFiles();
   const accounts = await prisma.maksAccount.findMany({
@@ -300,6 +363,7 @@ async function runMaxInternalDiscovery(queries: string[]): Promise<{
     return {
       candidates: [],
       queriesRun: 0,
+      filteredOut: 0,
       error: 'Нет активного аккаунта MAX с сохранённой сессией. Подключите аккаунт в разделе «Настройки».',
     };
   }
@@ -317,6 +381,7 @@ async function runMaxInternalDiscovery(queries: string[]): Promise<{
     : 0;
 
   const candidates: Candidate[] = [];
+  let filteredOut = 0;
   for (const item of payload.candidates || []) {
     if (!item || typeof item !== 'object') continue;
     try {
@@ -326,6 +391,10 @@ async function runMaxInternalDiscovery(queries: string[]): Promise<{
       const members = typeof item.members === 'number' && Number.isFinite(item.members) && item.members > 0
         ? Math.trunc(item.members)
         : 0;
+      if (!matchesDetectiveFilters({ name, members }, filters)) {
+        filteredOut++;
+        continue;
+      }
       const sourceParts = [
         queryLabel ? `MAX «${queryLabel}»` : 'Поиск MAX',
         members > 0 ? `${members.toLocaleString('ru-RU')} уч.` : null,
@@ -345,11 +414,11 @@ async function runMaxInternalDiscovery(queries: string[]): Promise<{
 
   const workerError = payload.status && payload.status !== 'OK'
     ? (text(payload.error, 300) || `Статус поиска MAX: ${payload.status}`)
-    : (candidates.length === 0
+    : (candidates.length === 0 && filteredOut === 0
       ? `MAX: чаты не найдены. Диагностика: ${JSON.stringify((payload as { diagnostics?: unknown }).diagnostics ?? []).slice(0, 700)}`
       : null);
 
-  return { candidates, queriesRun, error: workerError };
+  return { candidates, queriesRun, filteredOut, error: workerError };
 }
 
 export async function getDetectiveRunState(): Promise<{ running: boolean; startedAt: string | null }> {
@@ -442,16 +511,30 @@ export async function importBulkTargetChats(rawText: unknown, activate = false) 
   return counts;
 }
 
-export async function runChatDiscovery(options?: { queries?: unknown; useMaxSearch?: boolean }): Promise<DiscoveryResult> {
+export async function runChatDiscovery(options?: {
+  queries?: unknown;
+  useMaxSearch?: boolean;
+  minMembers?: number;
+  excludeNews?: boolean;
+  excludeMasterCards?: boolean;
+  onlyOrderKeywords?: boolean;
+}): Promise<DiscoveryResult> {
   const lease = await acquireLease();
   if (!lease) return { success: true, skipped: true, message: 'Поиск уже выполняется', queries: 0, candidates: 0, inserted: 0, activated: 0, updated: 0, errors: [] };
   const stats: Stats = { skipped: false, queries: 0, candidates: 0, inserted: 0, activated: 0, updated: 0, errors: [] };
   let runId: string | null = null;
+  let filteredOutCount = 0;
   try {
     const saved = await getDetectiveSettings();
     const overrideQueries = options?.queries !== undefined ? normalizeDetectiveQueries(options.queries) : [];
     const queries = overrideQueries.length > 0 ? overrideQueries : saved.queries;
     const useMaxSearch = typeof options?.useMaxSearch === 'boolean' ? options.useMaxSearch : saved.useMaxSearch;
+    const filters: DetectiveFilterSettings = {
+      minMembers: options?.minMembers !== undefined ? normalizeMinMembers(options.minMembers, saved.minMembers) : saved.minMembers,
+      excludeNews: typeof options?.excludeNews === 'boolean' ? options.excludeNews : saved.excludeNews,
+      excludeMasterCards: typeof options?.excludeMasterCards === 'boolean' ? options.excludeMasterCards : saved.excludeMasterCards,
+      onlyOrderKeywords: typeof options?.onlyOrderKeywords === 'boolean' ? options.onlyOrderKeywords : saved.onlyOrderKeywords,
+    };
 
     const googleEnabled = Boolean(process.env.DISCOVERY_GOOGLE_API_KEY && process.env.DISCOVERY_GOOGLE_CX);
     const vkEnabled = Boolean(process.env.DISCOVERY_VK_TOKEN);
@@ -466,8 +549,9 @@ export async function runChatDiscovery(options?: { queries?: unknown; useMaxSear
 
     if (useMaxSearch && queries.length > 0) {
       try {
-        const maxResult = await runMaxInternalDiscovery(queries);
+        const maxResult = await runMaxInternalDiscovery(queries, filters);
         stats.queries += maxResult.queriesRun;
+        filteredOutCount += maxResult.filteredOut;
         candidates.push(...maxResult.candidates);
         if (maxResult.error) stats.errors.push(`MAX: ${safeError(maxResult.error)}`);
       } catch (e) {
@@ -496,13 +580,14 @@ export async function runChatDiscovery(options?: { queries?: unknown; useMaxSear
 
     const success = stats.errors.length === 0;
     const status = stats.skipped ? 'SKIPPED' : success ? 'SUCCESS' : (stats.candidates > 0 || stats.queries > 0 ? 'PARTIAL' : 'FAILED');
+    const filterNote = filteredOutCount > 0 ? `, отсеяно фильтрами ${filteredOutCount}` : '';
     const message = stats.skipped
       ? 'Поиск отключён и внешние провайдеры не настроены'
       : stats.candidates > 0
-        ? `Найдено ${stats.candidates}, новых на проверке ${stats.inserted}, активировано ${stats.activated}`
+        ? `Найдено ${stats.candidates}${filterNote}, новых на проверке ${stats.inserted}, активировано ${stats.activated}`
         : stats.errors.length > 0
           ? stats.errors[0]
-          : `Проверено запросов: ${stats.queries}, новых публичных чатов не найдено`;
+          : `Проверено запросов: ${stats.queries}${filterNote}, подходящих чатов не найдено`;
 
     await prisma.discoveryRun.update({ where: { id: runId }, data: {
       status, queries: stats.queries, candidates: stats.candidates, inserted: stats.inserted,

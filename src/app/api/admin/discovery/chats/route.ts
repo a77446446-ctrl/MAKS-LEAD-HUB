@@ -39,6 +39,10 @@ export async function POST(request: Request) {
       activate?: unknown;
       queries?: unknown;
       useMaxSearch?: unknown;
+      minMembers?: unknown;
+      excludeNews?: unknown;
+      excludeMasterCards?: unknown;
+      onlyOrderKeywords?: unknown;
     };
 
     if (body.action === 'resetRun') {
@@ -50,6 +54,10 @@ export async function POST(request: Request) {
       const settings = await saveDetectiveSettings({
         queries: body.queries,
         useMaxSearch: typeof body.useMaxSearch === 'boolean' ? body.useMaxSearch : undefined,
+        minMembers: body.minMembers,
+        excludeNews: typeof body.excludeNews === 'boolean' ? body.excludeNews : undefined,
+        excludeMasterCards: typeof body.excludeMasterCards === 'boolean' ? body.excludeMasterCards : undefined,
+        onlyOrderKeywords: typeof body.onlyOrderKeywords === 'boolean' ? body.onlyOrderKeywords : undefined,
       });
       return NextResponse.json({ settings });
     }

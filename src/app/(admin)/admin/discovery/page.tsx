@@ -48,19 +48,51 @@ type Run = {
 type DetectiveSettings = {
   queries: string[];
   useMaxSearch: boolean;
+  minMembers: number;
+  excludeNews: boolean;
+  excludeMasterCards: boolean;
+  onlyOrderKeywords: boolean;
 };
 
 type FilterTab = 'ALL' | 'PENDING' | 'ACTIVE' | 'REJECTED';
 
+const MIN_MEMBERS_OPTIONS = [
+  { value: 0, label: 'Любое' },
+  { value: 100, label: 'От 100' },
+  { value: 300, label: 'От 300' },
+  { value: 500, label: 'От 500' },
+  { value: 1000, label: 'От 1 000' },
+];
+
 const QUERY_PRESETS: Array<{ label: string; queries: string[] }> = [
   {
-    label: 'ЖК и новостройки',
+    label: 'Объявления и барахолки (МО)',
     queries: [
-      'ЖК',
+      'Объявления Балашиха',
+      'Объявления Щелково',
+      'Объявления Королев',
+      'Объявления Мытищи',
+      'Объявления Химки',
+      'Объявления Одинцово',
+      'Объявления Люберцы',
+      'Объявления Подольск',
+      'Барахолка Подмосковье',
+      'Доска объявлений Москва',
+    ],
+  },
+  {
+    label: 'ЖК и чаты жителей',
+    queries: [
+      'ЖК чат',
+      'Соседи ЖК',
+      'ЖК Москва',
+      'ЖК Подмосковье',
+      'ЖК ПИК',
+      'ЖК Самолет',
+      'ЖК Люберцы',
+      'ЖК Мытищи',
+      'Чат жителей',
       'Новостройки',
-      'Соседи',
-      'Жильцы',
-      'ТСЖ',
     ],
   },
   {
@@ -71,6 +103,7 @@ const QUERY_PRESETS: Array<{ label: string; queries: string[] }> = [
       'СНТ',
       'Дача',
       'ДНП',
+      'КП Подмосковье',
     ],
   },
   {
@@ -89,14 +122,14 @@ const QUERY_PRESETS: Array<{ label: string; queries: string[] }> = [
     ],
   },
   {
-    label: 'Мастер на час и ремонт',
+    label: 'Шабашка и биржа заказов',
     queries: [
-      'Мастер на час',
-      'Ремонт квартир',
-      'Электрик',
-      'Сантехник',
-      'Разнорабочие',
-      'Стройка',
+      'Шабашка Москва',
+      'Подработка Москва',
+      'Заказы ремонт',
+      'Разнорабочие Москва',
+      'Биржа заявок',
+      'Поиск мастера',
     ],
   },
 ];
@@ -129,6 +162,10 @@ export default function DiscoveryPage() {
   const [hasActiveAccount, setHasActiveAccount] = useState(true);
   const [queriesText, setQueriesText] = useState('');
   const [useMaxSearch, setUseMaxSearch] = useState(true);
+  const [minMembers, setMinMembers] = useState(300);
+  const [excludeNews, setExcludeNews] = useState(true);
+  const [excludeMasterCards, setExcludeMasterCards] = useState(true);
+  const [onlyOrderKeywords, setOnlyOrderKeywords] = useState(false);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
 
   const [manualInput, setManualInput] = useState('');
@@ -166,6 +203,10 @@ export default function DiscoveryPage() {
       if (data.settings && (syncForm || !settingsLoaded)) {
         setQueriesText(data.settings.queries.join('\n'));
         setUseMaxSearch(data.settings.useMaxSearch);
+        setMinMembers(data.settings.minMembers ?? 300);
+        setExcludeNews(data.settings.excludeNews ?? true);
+        setExcludeMasterCards(data.settings.excludeMasterCards ?? true);
+        setOnlyOrderKeywords(data.settings.onlyOrderKeywords ?? false);
         setSettingsLoaded(true);
       }
       setError('');
@@ -247,15 +288,27 @@ export default function DiscoveryPage() {
       const response = await fetch('/api/admin/discovery/chats', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'saveSettings', queries: queriesText, useMaxSearch }),
+        body: JSON.stringify({
+          action: 'saveSettings',
+          queries: queriesText,
+          useMaxSearch,
+          minMembers,
+          excludeNews,
+          excludeMasterCards,
+          onlyOrderKeywords,
+        }),
       });
       const data = await response.json() as { settings?: DetectiveSettings; error?: string };
       if (!response.ok) throw new Error(data.error || 'Не удалось сохранить запросы');
       if (data.settings) {
         setQueriesText(data.settings.queries.join('\n'));
         setUseMaxSearch(data.settings.useMaxSearch);
+        setMinMembers(data.settings.minMembers);
+        setExcludeNews(data.settings.excludeNews);
+        setExcludeMasterCards(data.settings.excludeMasterCards);
+        setOnlyOrderKeywords(data.settings.onlyOrderKeywords);
       }
-      setNotice('Список запросов сохранён');
+      setNotice('Запросы и фильтры отбора сохранены');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Ошибка сохранения');
     } finally {
@@ -273,7 +326,15 @@ export default function DiscoveryPage() {
       const response = await fetch('/api/admin/discovery/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ queries: queriesText, useMaxSearch, async: true }),
+        body: JSON.stringify({
+          queries: queriesText,
+          useMaxSearch,
+          minMembers,
+          excludeNews,
+          excludeMasterCards,
+          onlyOrderKeywords,
+          async: true,
+        }),
       });
       const data = await response.json() as { message?: string; error?: string; running?: boolean };
       if (!response.ok) {
@@ -528,6 +589,63 @@ export default function DiscoveryPage() {
               placeholder={'ЖК чат жильцов Москва\nкоттеджный поселок чат\nСНТ чат объявления\nподслушано Подмосковье\nмастер на час ремонт'}
               className="w-full rounded-lg border border-zinc-700 bg-zinc-950 p-3 text-sm text-white placeholder:text-zinc-500 focus:border-accent focus:outline-none"
             />
+          </div>
+
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-zinc-300">Фильтры отбора чатов</span>
+              <span className="text-[11px] text-zinc-400">Отсеивают мелкие каналы, новости и визитки мастеров до добавления</span>
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="block text-xs text-zinc-400">Минимум участников в чате / канале</span>
+              <div className="flex flex-wrap gap-1.5">
+                {MIN_MEMBERS_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setMinMembers(opt.value)}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors ${
+                      minMembers === opt.value
+                        ? 'border-accent bg-accent text-black'
+                        : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid gap-2 sm:grid-cols-2">
+              <label className="flex cursor-pointer items-start gap-2.5 text-xs text-zinc-200">
+                <input
+                  type="checkbox"
+                  checked={excludeNews}
+                  onChange={(event) => setExcludeNews(event.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-zinc-600 bg-zinc-950 accent-yellow-400"
+                />
+                <span>Отсеивать новостные каналы, ЧП и СМИ</span>
+              </label>
+              <label className="flex cursor-pointer items-start gap-2.5 text-xs text-zinc-200">
+                <input
+                  type="checkbox"
+                  checked={excludeMasterCards}
+                  onChange={(event) => setExcludeMasterCards(event.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-zinc-600 bg-zinc-950 accent-yellow-400"
+                />
+                <span>Отсеивать личные каналы-визитки и портфолио мастеров</span>
+              </label>
+              <label className="flex cursor-pointer items-start gap-2.5 text-xs text-zinc-200 sm:col-span-2">
+                <input
+                  type="checkbox"
+                  checked={onlyOrderKeywords}
+                  onChange={(event) => setOnlyOrderKeywords(event.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-zinc-600 bg-zinc-950 accent-yellow-400"
+                />
+                <span>Строгий режим: оставлять только чаты объявлений, барахолок, ЖК, СНТ, «Подслушано» и шабашек</span>
+              </label>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
