@@ -917,15 +917,20 @@ export default function SettingsPage() {
       {status === 'error' && <p role="alert" className="mx-4 mt-4 rounded-lg border border-red-700 bg-red-950 p-3 text-sm text-red-100 sm:mx-6">{saveError}</p>}
       {status === 'success' && <p role="status" className="mx-4 mt-4 rounded-lg border border-green-700 bg-green-950 p-3 text-sm text-green-100 sm:mx-6">Настройки и чаты сохранены.</p>}
 
-      <div className="grid grid-cols-1 gap-4 rounded-xl xl:grid-cols-2">
+      <div className="grid grid-cols-1 items-stretch gap-4 rounded-xl xl:grid-cols-2">
         {/* ACCOUNTS CARD */}
         <div className="flex h-full flex-col rounded-xl border border-zinc-700 bg-zinc-900 p-4 sm:p-6">
-          <div className="flex items-center gap-3 mb-6">
+          <div className="flex items-center gap-3 mb-4">
             <div className="w-8 h-8 border border-zinc-700 bg-zinc-950 rounded-none flex items-center justify-center text-white"><UserIcon size={14} /></div>
             <h3 className="font-bold text-[10px] uppercase tracking-[0.2em] text-zinc-400">Аккаунты</h3>
           </div>
 
-          <div className="mb-6 space-y-4 rounded-lg border border-zinc-700 p-4 sm:p-5 bg-transparent">
+          <div className="mb-4 rounded-lg border border-zinc-800 bg-zinc-950/70 p-3 text-[11px] leading-relaxed text-zinc-300 space-y-1">
+            <p><strong className="text-white">Рекомендация по аккаунту:</strong> для общих домовых чатов лучше отдельный <strong className="text-accent">российский номер (+7)</strong> — зарубежные номера MAX часто не пускает в групповые чаты. Не рискуйте основным личным аккаунтом с вашим каналом.</p>
+            <p><strong className="text-white">Прокси:</strong> оптимально использовать индивидуальный <strong className="text-white">российский HTTP или SOCKS5</strong> прокси (1 прокси на 1 аккаунт), чтобы снизить риск проверок и блокировок.</p>
+          </div>
+
+          <div className="mb-5 space-y-4 rounded-lg border border-zinc-700 p-4 sm:p-5 bg-transparent">
              <div className="flex items-center justify-between">
                 <label className="text-[8px] font-bold text-zinc-400 uppercase tracking-[0.2em]">Режим подключения</label>
                 <div className="flex bg-zinc-950 p-1 border border-zinc-700 rounded-lg">
@@ -1087,7 +1092,7 @@ export default function SettingsPage() {
              </div>
           </div>
 
-          <div className="flex-1 space-y-2 overflow-y-auto pr-2 custom-scrollbar min-h-[120px] max-h-[320px]">
+          <div className="space-y-2 overflow-y-auto pr-2 custom-scrollbar min-h-[120px] max-h-[288px]">
             {sessions.map((session) => (
               <div key={session.id} className="flex items-center justify-between bg-zinc-950 border border-zinc-700 p-3 rounded-lg group">
                 <div className="flex items-center gap-3">
@@ -1118,6 +1123,90 @@ export default function SettingsPage() {
               </div>
             ))}
           </div>
+
+          {/* НАСТРОЙКИ (МОНЕТИЗАЦИЯ И БОНУСЫ) */}
+          <section aria-labelledby="monetization-card-title" className="mt-auto pt-5 border-t border-zinc-700 space-y-3">
+            <div className="flex items-center gap-3">
+              <div className="w-8 h-8 border border-zinc-700 bg-zinc-950 rounded-none flex items-center justify-center text-white"><Coins size={14} /></div>
+              <div>
+                <h3 id="monetization-card-title" className="font-bold text-[10px] uppercase tracking-[0.2em] text-zinc-400">Настройки</h3>
+                <p className="text-[11px] text-zinc-500">Монетизация, доступ к контактам и приветственный бонус</p>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3.5">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs font-semibold text-white">Монетизация (платежи и баланс)</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettings({ ...settings, maks_monetization_enabled: settings['maks_monetization_enabled'] === 'false' ? 'true' : 'false' });
+                      setHasUnsavedChanges(true);
+                    }}
+                    className={cn(
+                      "w-10 h-5 rounded-full flex items-center transition-colors px-1 shrink-0",
+                      settings['maks_monetization_enabled'] !== 'false' ? "bg-accent" : "bg-zinc-700"
+                    )}
+                  >
+                    <div className={cn(
+                      "w-3.5 h-3.5 rounded-full bg-black transition-transform",
+                      settings['maks_monetization_enabled'] !== 'false' ? "translate-x-5" : "translate-x-0"
+                    )} />
+                  </button>
+                </div>
+                <p className="mt-1.5 text-[11px] text-zinc-400">
+                  Когда включено, пользователи пополняют баланс и открывают контакты по цене категории. При выключении контакты открываются бесплатно.
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3.5 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs font-semibold text-white">Бонус за регистрацию</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettings({ ...settings, maks_welcome_bonus_enabled: settings['maks_welcome_bonus_enabled'] === 'false' ? 'true' : 'false' });
+                      setHasUnsavedChanges(true);
+                    }}
+                    className={cn(
+                      "w-10 h-5 rounded-full flex items-center transition-colors px-1 shrink-0",
+                      settings['maks_welcome_bonus_enabled'] !== 'false' ? "bg-accent" : "bg-zinc-700"
+                    )}
+                  >
+                    <div className={cn(
+                      "w-3.5 h-3.5 rounded-full bg-black transition-transform",
+                      settings['maks_welcome_bonus_enabled'] !== 'false' ? "translate-x-5" : "translate-x-0"
+                    )} />
+                  </button>
+                </div>
+                <p className="text-[11px] text-zinc-400">
+                  Начисляет новому пользователю стартовую сумму на баланс сразу после регистрации.
+                </p>
+
+                {settings['maks_welcome_bonus_enabled'] !== 'false' && (
+                  <div className="space-y-2 pt-2 border-t border-zinc-800">
+                    <label htmlFor="welcome-bonus-amount" className="text-[10px] font-bold text-zinc-300 uppercase tracking-[0.15em] block">Сумма бонуса (рублей)</label>
+                    <div className="relative">
+                      <span className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-500 text-[10px] font-bold">₽</span>
+                      <input
+                        id="welcome-bonus-amount"
+                        type="number"
+                        min="0"
+                        step="50"
+                        value={settings['maks_welcome_bonus_amount'] ?? '300'}
+                        onChange={(e) => {
+                          setSettings({ ...settings, maks_welcome_bonus_amount: e.target.value });
+                          setHasUnsavedChanges(true);
+                        }}
+                        className={cn(inputClasses, "pl-8")}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
         </div>
 
         {/* PARSING CARD */}
@@ -1152,7 +1241,7 @@ export default function SettingsPage() {
             </div>
           </div>
           
-          <div className="bg-zinc-950 p-3 rounded-lg border border-zinc-700 mb-6 flex flex-col shrink-0 h-[calc(10rem+1.5rem+2px)] min-h-[100px] resize-y overflow-hidden">
+          <div className="bg-zinc-950 p-3 rounded-lg border border-zinc-700 mb-6 flex flex-col shrink-0 h-[180px] overflow-hidden">
             <div role="region" aria-label="Журнал событий парсинга" tabIndex={0} className="flex-1 min-h-0 overflow-auto text-[9px] font-mono font-bold leading-4 text-zinc-400 custom-scrollbar space-y-1">
               {logs.length === 0 ? (
                 <div className="text-zinc-600 italic h-full flex items-center justify-center">Ожидание...</div>
@@ -1404,9 +1493,8 @@ export default function SettingsPage() {
         </div>
       </div>
 
-      {/* ДОПОЛНИТЕЛЬНЫЕ ПОДКЛЮЧЕНИЯ И ПРАВИЛА СЕРВИСА */}
-      <div className="mt-4 grid grid-cols-1 gap-4 rounded-xl xl:grid-cols-2">
-        {/* AI ANALYSIS CARD */}
+      {/* ИИ-АНАЛИЗ (НА ВСЮ ШИРИНУ) */}
+      <div className="mt-4">
         <section aria-labelledby="ai-card-title" className="flex flex-col rounded-xl border border-zinc-700 bg-zinc-900 p-4 sm:p-6">
           <div className="flex items-center gap-3 mb-5">
             <div className="w-8 h-8 border border-zinc-700 bg-zinc-950 rounded-none flex items-center justify-center text-white"><Sparkles size={14} /></div>
@@ -1416,7 +1504,7 @@ export default function SettingsPage() {
             </div>
           </div>
 
-          <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2 lg:items-start">
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-3">
                 <label htmlFor="ai-analysis" className="text-xs font-semibold text-white">Использовать ИИ для анализа</label>
@@ -1472,98 +1560,16 @@ export default function SettingsPage() {
               {aiSelectionDirty && <p className="text-xs text-amber-300" role="status">Нажмите «Сохранить» в шапке страницы, чтобы применить выбор ИИ.</p>}
             </div>
 
-            {aiEnabled && aiProvider === 'deepseek' && (
-              <DeepSeekSettings
-                saved={settings['maks_ai_api_key'] === SECRET_MASK}
-                onKeySaved={() => setSettings(current => ({ ...current, maks_ai_api_key: SECRET_MASK }))}
-              />
-            )}
+            <div className="min-w-0">
+              {aiEnabled && aiProvider === 'deepseek' && (
+                <DeepSeekSettings
+                  saved={settings['maks_ai_api_key'] === SECRET_MASK}
+                  onKeySaved={() => setSettings(current => ({ ...current, maks_ai_api_key: SECRET_MASK }))}
+                />
+              )}
 
-            {aiEnabled && aiProvider === 'position-api' && (
-              <PositionApiSettings parserRunning={syncing} lastParserRun={lastParserRun} providerSaved={!aiSelectionDirty} />
-            )}
-          </div>
-        </section>
-
-        {/* MONETIZATION & BONUS CARD */}
-        <section aria-labelledby="monetization-card-title" className="flex flex-col rounded-xl border border-zinc-700 bg-zinc-900 p-4 sm:p-6">
-          <div className="flex items-center gap-3 mb-5">
-            <div className="w-8 h-8 border border-zinc-700 bg-zinc-950 rounded-none flex items-center justify-center text-white"><Coins size={14} /></div>
-            <div>
-              <h3 id="monetization-card-title" className="font-bold text-[10px] uppercase tracking-[0.2em] text-zinc-400">Монетизация и бонусы</h3>
-              <p className="text-[11px] text-zinc-500">Платный доступ к контактам и приветственный баланс</p>
-            </div>
-          </div>
-
-          <div className="space-y-5">
-            <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-4">
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-xs font-semibold text-white">Монетизация (платежи и баланс)</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSettings({ ...settings, maks_monetization_enabled: settings['maks_monetization_enabled'] === 'false' ? 'true' : 'false' });
-                    setHasUnsavedChanges(true);
-                  }}
-                  className={cn(
-                    "w-10 h-5 rounded-full flex items-center transition-colors px-1 shrink-0",
-                    settings['maks_monetization_enabled'] !== 'false' ? "bg-accent" : "bg-zinc-700"
-                  )}
-                >
-                  <div className={cn(
-                    "w-3.5 h-3.5 rounded-full bg-black transition-transform",
-                    settings['maks_monetization_enabled'] !== 'false' ? "translate-x-5" : "translate-x-0"
-                  )} />
-                </button>
-              </div>
-              <p className="mt-2 text-xs text-zinc-400">
-                Когда включено, пользователи пополняют баланс и открывают контакты по цене категории. При выключении контакты открываются бесплатно.
-              </p>
-            </div>
-
-            <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-4 space-y-4">
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-xs font-semibold text-white">Бонус за регистрацию</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSettings({ ...settings, maks_welcome_bonus_enabled: settings['maks_welcome_bonus_enabled'] === 'false' ? 'true' : 'false' });
-                    setHasUnsavedChanges(true);
-                  }}
-                  className={cn(
-                    "w-10 h-5 rounded-full flex items-center transition-colors px-1 shrink-0",
-                    settings['maks_welcome_bonus_enabled'] !== 'false' ? "bg-accent" : "bg-zinc-700"
-                  )}
-                >
-                  <div className={cn(
-                    "w-3.5 h-3.5 rounded-full bg-black transition-transform",
-                    settings['maks_welcome_bonus_enabled'] !== 'false' ? "translate-x-5" : "translate-x-0"
-                  )} />
-                </button>
-              </div>
-              <p className="text-xs text-zinc-400">
-                Начисляет новому пользователю стартовую сумму на баланс сразу после регистрации.
-              </p>
-
-              {settings['maks_welcome_bonus_enabled'] !== 'false' && (
-                <div className="space-y-2 pt-2 border-t border-zinc-800">
-                  <label htmlFor="welcome-bonus-amount" className="text-[10px] font-bold text-zinc-300 uppercase tracking-[0.15em] block">Сумма бонуса (рублей)</label>
-                  <div className="relative">
-                    <span className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-500 text-[10px] font-bold">₽</span>
-                    <input
-                      id="welcome-bonus-amount"
-                      type="number"
-                      min="0"
-                      step="50"
-                      value={settings['maks_welcome_bonus_amount'] ?? '300'}
-                      onChange={(e) => {
-                        setSettings({ ...settings, maks_welcome_bonus_amount: e.target.value });
-                        setHasUnsavedChanges(true);
-                      }}
-                      className={cn(inputClasses, "pl-8")}
-                    />
-                  </div>
-                </div>
+              {aiEnabled && aiProvider === 'position-api' && (
+                <PositionApiSettings parserRunning={syncing} lastParserRun={lastParserRun} providerSaved={!aiSelectionDirty} />
               )}
             </div>
           </div>
