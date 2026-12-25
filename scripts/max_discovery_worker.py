@@ -259,6 +259,132 @@ def _wait_for_max_shell(page, seconds=30):
     return {"ready": False, "isLogin": False}
 
 
+def _parse_members_count(raw_text):
+    if not raw_text:
+        return 0
+    # Поддержка форматов «15,7K», «11.7К», «2 245», «3035»
+    m_k = re.search(r"(\d+(?:[.,]\d+)?)\s*[kк]\b", raw_text, re.IGNORECASE)
+    if m_k:
+        try:
+            return int(float(m_k.group(1).replace(",", ".")) * 1000)
+        except Exception:
+            return 0
+    m_m = re.search(r"(\d+(?:[.,]\d+)?)\s*[mм]\b", raw_text, re.IGNORECASE)
+    if m_m:
+        try:
+            return int(float(m_m.group(1).replace(",", ".")) * 1_000_000)
+        except Exception:
+            return 0
+    m_num = re.search(r"(?<![A-Za-z0-9_])(\d{1,3}(?:[\s\u00a0]\d{3})+|\d{1,6})(?![A-Za-z0-9_])", raw_text)
+    if m_num:
+        try:
+            return int(re.sub(r"[\s\u00a0]+", "", m_num.group(1)))
+        except Exception:
+            return 0
+    return 0
+
+
+def _extract_sidebar_at_results(page, query, found_map):
+    """Читает результаты «Глобального поиска» MAX прямо из левой колонки (@username + название + подписчики)."""
+    items = page.evaluate("""() => {
+      const results = [];
+      const seen = new Set();
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      const handleRe = /@[A-Za-z][A-Za-z0-9_]{2,63}/g;
+      let node;
+      while ((node = walker.nextNode())) {
+        const txt = (node.nodeValue || '').trim();
+        if (!txt || !txt.includes('@')) continue;
+        const matches = txt.match(handleRe);
+        if (!matches) continue;
+        const el = node.parentElement;
+        if (!el) continue;
+        const box = el.getBoundingClientRect();
+        if (box.width < 5 || box.height < 5 || box.left > 540 || box.top < 50) continue;
+
+        let card = el;
+        for (let i = 0; i < 6 && card.parentElement; i++) {
+          const cb = card.getBoundingClientRect();
+          if (cb.height >= 40 && cb.height <= 130 && cb.width >= 180) break;
+          card = card.parentElement;
+        }
+        const cardText = (card.innerText || '').trim();
+        for (const handle of matches) {
+          const key = handle.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          results.push({ handle, cardText: cardText.slice(0, 260) });
+        }
+      }
+      return results.slice(0, 80);
+    }""")
+
+    added = 0
+    for row in items or []:
+        handle = str(row.get("handle") or "").strip()
+        url = normalize_public_max_url(handle)
+        if not url:
+            continue
+        card_text = str(row.get("cardText") or "")
+        lines = [line.strip() for line in card_text.splitlines() if line.strip()]
+
+        # Название обычно находится в строке до @username (убираем время в конце строки вроде 04:00 или 24 дек.).
+        name = ""
+        members_part = ""
+        for idx, line in enumerate(lines):
+            if handle.lower() in line.lower():
+                after = line[line.lower().find(handle.lower()) + len(handle):].strip()
+                if after:
+                    members_part = after
+                elif idx + 1 < len(lines):
+                    members_part = lines[idx + 1]
+                break
+            if re.fullmatch(r"\d{1,2}:\d{2}|\d{1,2}\s+[а-яё.]{3,5}", line, re.IGNORECASE):
+                continue
+            if not name:
+                name = re.sub(r"\s+(?:\d{1,2}:\d{2}|\d{1,2}\s+[а-яё.]{3,5})\s*$", "", line, flags=re.IGNORECASE).strip()
+
+        members = _parse_members_count(members_part)
+        prev = found_map.get(url)
+        if not prev:
+            found_map[url] = {
+                "url": url,
+                "name": name[:140],
+                "members": members,
+                "query": query,
+            }
+            added += 1
+        else:
+            if name and not prev.get("name"):
+                prev["name"] = name[:140]
+            if members > prev.get("members", 0):
+                prev["members"] = members
+    return added
+
+
+def _sidebar_preview_text(page):
+    try:
+        return page.evaluate("""() => {
+          const chunks = [];
+          const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+          let node;
+          while ((node = walker.nextNode())) {
+            const t = (node.nodeValue || '').replace(/\\s+/g, ' ').trim();
+            if (!t) continue;
+            const el = node.parentElement;
+            if (!el) continue;
+            const b = el.getBoundingClientRect();
+            if (b.width > 0 && b.height > 0 && b.left >= 60 && b.left < 500 && b.top >= 50 && b.top < 760) {
+              chunks.push(t);
+              if (chunks.join(' | ').length > 260) break;
+            }
+          }
+          return chunks.join(' | ').slice(0, 260);
+        }""") or ""
+    except Exception:
+        return ""
+
+
 def _extract_dom_search_links(page, query, found_map):
     rows = page.evaluate("""() => {
       const results = [];
@@ -572,8 +698,8 @@ def run_discovery(session_id, queries, base_url=None):
                 try:
                     search_input.click(timeout=4000)
                     search_input.fill("")
-                    page.wait_for_timeout(120)
-                    search_input.type(query, delay=20)
+                    page.wait_for_timeout(150)
+                    search_input.type(query, delay=25)
                 except Exception:
                     search_input = _find_search_input(page)
                     if search_input is None:
@@ -581,14 +707,38 @@ def run_discovery(session_id, queries, base_url=None):
                     search_input.fill(query)
 
                 queries_run += 1
-                page.wait_for_timeout(pause_ms + rng.randint(80, 300))
+                # Ждём появления результатов глобального поиска (@username) до 3 секунд, затем собираем и прокручиваем список.
+                wait_until = time.monotonic() + max(1.5, pause_ms / 1000.0 + 1.2)
+                while time.monotonic() < wait_until:
+                    _extract_sidebar_at_results(page, query, found_map)
+                    if len(found_map) > before_count:
+                        page.wait_for_timeout(350)
+                        break
+                    page.wait_for_timeout(250)
+
+                _extract_sidebar_at_results(page, query, found_map)
                 _extract_dom_search_links(page, query, found_map)
 
-                rows_seen = [r.get("text", "")[:50] for r in _left_column_rows(page, 4)]
-                diagnostics.append({"q": query[:30], "found": len(found_map), "frames": diag_stats["frames"], "rows": rows_seen})
+                # Прокручиваем левую колонку вниз, чтобы забрать больше каналов из глобального поиска.
+                if len(found_map) > before_count and time.monotonic() < deadline - 5:
+                    for _ in range(3):
+                        try:
+                            page.mouse.move(230, 420)
+                            page.mouse.wheel(0, 520)
+                            page.wait_for_timeout(400)
+                            _extract_sidebar_at_results(page, query, found_map)
+                        except Exception:
+                            break
+
+                diagnostics.append({
+                    "q": query[:30],
+                    "found": len(found_map) - before_count,
+                    "total": len(found_map),
+                    "sidebar": _sidebar_preview_text(page)[:140],
+                })
 
                 if len(found_map) == before_count and time.monotonic() < deadline - 8:
-                    _probe_clickable_results(page, query, found_map, max_clicks=3)
+                    _probe_clickable_results(page, query, found_map, max_clicks=2)
                     search_input = _find_search_input(page) or search_input
 
             candidates = sorted(

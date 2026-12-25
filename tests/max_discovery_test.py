@@ -73,6 +73,22 @@ MOCK_SEARCH_HTML = """<!doctype html>
         bot.className = 'SearchResultItem';
         bot.textContent = 'Бот помощник';
         results.appendChild(bot);
+      } else if (q.toLowerCase().includes('подслушано')) {
+        const heading = document.createElement('div');
+        heading.textContent = 'ГЛОБАЛЬНЫЙ ПОИСК';
+        results.appendChild(heading);
+
+        const items = [
+          { title: 'Подслушано Щелково | Моск...', time: '04:00', handle: '@channel_Shchelkovo', members: '2 245' },
+          { title: 'ЖК Москва | Жилые комплек...', time: '19:47', handle: '@jhk_moscow', members: '15,7K' },
+          { title: 'Бот спама', time: '10:00', handle: '@spam_helper_bot', members: '100' },
+        ];
+        for (const it of items) {
+          const card = document.createElement('div');
+          card.className = 'SearchResultItem';
+          card.innerHTML = `<div>${it.title} ${it.time}</div><div>${it.handle} ${it.members}</div>`;
+          results.appendChild(card);
+        }
       } else if (q.toLowerCase().includes('снт')) {
         const btn = document.createElement('div');
         btn.setAttribute('role', 'listitem');
@@ -217,15 +233,20 @@ class MaxDiscoveryWorkerTest(unittest.TestCase):
                 os.environ["PARSER_SESSIONS_DIR"] = tmpdir
                 os.environ["DISCOVERY_QUERY_PAUSE_MS"] = "500"
 
-                res = worker.run_discovery("detective_test", ["ЖК Москва", "СНТ Берёзка"], base_url=base_url)
+                res = worker.run_discovery("detective_test", ["ЖК Москва", "Подслушано", "СНТ Берёзка"], base_url=base_url)
 
                 self.assertEqual(res["status"], "OK", res)
-                self.assertEqual(res["queries_run"], 2)
+                self.assertEqual(res["queries_run"], 3)
                 by_url = {item["url"]: item for item in res["candidates"]}
                 self.assertIn("https://max.ru/zhk_solnechny", by_url)
                 self.assertEqual(by_url["https://max.ru/zhk_solnechny"]["members"], 2350)
                 self.assertIn("https://max.ru/kp_lesnoy", by_url)
                 self.assertEqual(by_url["https://max.ru/kp_lesnoy"]["members"], 1450)
+                self.assertIn("https://max.ru/channel_Shchelkovo", by_url)
+                self.assertEqual(by_url["https://max.ru/channel_Shchelkovo"]["members"], 2245)
+                self.assertIn("https://max.ru/jhk_moscow", by_url)
+                self.assertEqual(by_url["https://max.ru/jhk_moscow"]["members"], 15700)
+                self.assertNotIn("https://max.ru/spam_helper_bot", by_url)
                 self.assertIn("https://max.ru/snt_berezka", by_url)
                 self.assertEqual(by_url["https://max.ru/snt_berezka"]["members"], 640)
                 self.assertNotIn("https://max.ru/helper_bot", by_url)
