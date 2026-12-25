@@ -3,9 +3,11 @@ import { adminGuard } from '@/lib/auth/admin-guard';
 import { prisma } from '@/lib/prisma';
 import {
   addManualTargetChat,
+  getDetectiveRunState,
   getDetectiveSettings,
   hasActiveMaxAccountForDiscovery,
   importBulkTargetChats,
+  resetDetectiveRunLock,
   saveDetectiveSettings,
 } from '@/services/chat-discovery';
 
@@ -15,13 +17,14 @@ const STATUSES = new Set(['PENDING', 'ACTIVE', 'REJECTED']);
 export async function GET() {
   const denied = await adminGuard();
   if (denied) return denied;
-  const [chats, runs, settings, hasActiveAccount] = await Promise.all([
+  const [chats, runs, settings, hasActiveAccount, runState] = await Promise.all([
     prisma.targetChat.findMany({ orderBy: [{ active: 'desc' }, { lastDiscoveredAt: 'desc' }], take: 500 }),
     prisma.discoveryRun.findMany({ orderBy: { startedAt: 'desc' }, take: 20 }),
     getDetectiveSettings(),
     hasActiveMaxAccountForDiscovery(),
+    getDetectiveRunState(),
   ]);
-  return NextResponse.json({ chats, runs, settings, hasActiveAccount });
+  return NextResponse.json({ chats, runs, settings, hasActiveAccount, runState });
 }
 
 export async function POST(request: Request) {
@@ -37,6 +40,11 @@ export async function POST(request: Request) {
       queries?: unknown;
       useMaxSearch?: unknown;
     };
+
+    if (body.action === 'resetRun') {
+      await resetDetectiveRunLock();
+      return NextResponse.json({ ok: true });
+    }
 
     if (body.action === 'saveSettings') {
       const settings = await saveDetectiveSettings({

@@ -334,10 +334,10 @@ def _retype_query(page, query):
     if box is None:
         return
     try:
-        box.click(timeout=3000)
+        box.click(timeout=2500)
         box.fill("")
-        box.type(query, delay=40)
-        page.wait_for_timeout(1200)
+        box.type(query, delay=15)
+        page.wait_for_timeout(650)
     except Exception:
         pass
 
@@ -558,17 +558,22 @@ def run_discovery(session_id, queries, base_url=None):
                 return result("ERROR", error="Поле поиска внутри MAX не найдено — проверьте вход аккаунта")
 
             rng = random.SystemRandom()
-            pause_ms = int(os.environ.get("DISCOVERY_QUERY_PAUSE_MS", "1600"))
-            pause_ms = max(150, min(5000, pause_ms))
+            pause_ms = int(os.environ.get("DISCOVERY_QUERY_PAUSE_MS", "1200"))
+            pause_ms = max(150, min(4000, pause_ms))
+            budget_sec = int(os.environ.get("DISCOVERY_MAX_RUNTIME_SEC", "95"))
+            budget_sec = max(20, min(240, budget_sec))
+            deadline = time.monotonic() + budget_sec
 
             for query in clean_queries:
+                if time.monotonic() >= deadline:
+                    break
                 current_query[0] = query
                 before_count = len(found_map)
                 try:
-                    search_input.click(timeout=5000)
+                    search_input.click(timeout=4000)
                     search_input.fill("")
-                    page.wait_for_timeout(200)
-                    search_input.type(query, delay=45)
+                    page.wait_for_timeout(120)
+                    search_input.type(query, delay=20)
                 except Exception:
                     search_input = _find_search_input(page)
                     if search_input is None:
@@ -576,14 +581,14 @@ def run_discovery(session_id, queries, base_url=None):
                     search_input.fill(query)
 
                 queries_run += 1
-                page.wait_for_timeout(pause_ms + rng.randint(100, 450))
+                page.wait_for_timeout(pause_ms + rng.randint(80, 300))
                 _extract_dom_search_links(page, query, found_map)
 
                 rows_seen = [r.get("text", "")[:50] for r in _left_column_rows(page, 4)]
                 diagnostics.append({"q": query[:30], "found": len(found_map), "frames": diag_stats["frames"], "rows": rows_seen})
 
-                if len(found_map) == before_count:
-                    _probe_clickable_results(page, query, found_map, max_clicks=5)
+                if len(found_map) == before_count and time.monotonic() < deadline - 8:
+                    _probe_clickable_results(page, query, found_map, max_clicks=3)
                     search_input = _find_search_input(page) or search_input
 
             candidates = sorted(

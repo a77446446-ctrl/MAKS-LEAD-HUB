@@ -352,13 +352,42 @@ async function runMaxInternalDiscovery(queries: string[]): Promise<{
   return { candidates, queriesRun, error: workerError };
 }
 
+export async function getDetectiveRunState(): Promise<{ running: boolean; startedAt: string | null }> {
+  const now = new Date();
+  // Автоматически закрываем старые зависшие записи RUNNING, если блокировка уже истекла.
+  const lease = await prisma.parserLease.findUnique({ where: { id: LEASE_ID } });
+  const running = Boolean(lease?.lockedUntil && lease.lockedUntil > now);
+  if (!running) {
+    await prisma.discoveryRun.updateMany({
+      where: { status: 'RUNNING', startedAt: { lt: new Date(now.getTime() - 180_000) } },
+      data: { status: 'FAILED', error: 'Запуск был прерван или превысил время ожидания', finishedAt: now },
+    });
+  }
+  return {
+    running,
+    startedAt: running && lease?.lastStartedAt ? lease.lastStartedAt.toISOString() : null,
+  };
+}
+
+export async function resetDetectiveRunLock(): Promise<void> {
+  const now = new Date();
+  await prisma.parserLease.updateMany({
+    where: { id: LEASE_ID },
+    data: { token: null, lockedUntil: null, lastFinishedAt: now, lastResult: 'RESET: Сброшено вручную' },
+  });
+  await prisma.discoveryRun.updateMany({
+    where: { status: 'RUNNING' },
+    data: { status: 'FAILED', error: 'Остановлено вручную администратором', finishedAt: now },
+  });
+}
+
 async function acquireLease(): Promise<string | null> {
   const token = randomUUID();
   const now = new Date();
   await prisma.parserLease.upsert({ where: { id: LEASE_ID }, update: {}, create: { id: LEASE_ID } });
   const result = await prisma.parserLease.updateMany({
     where: { id: LEASE_ID, OR: [{ lockedUntil: null }, { lockedUntil: { lt: now } }] },
-    data: { token, lockedUntil: new Date(now.getTime() + 600_000), lastStartedAt: now },
+    data: { token, lockedUntil: new Date(now.getTime() + 180_000), lastStartedAt: now },
   });
   return result.count === 1 ? token : null;
 }

@@ -215,7 +215,7 @@ class MaxDiscoveryWorkerTest(unittest.TestCase):
                 mtime_before = session_file.stat().st_mtime_ns
 
                 os.environ["PARSER_SESSIONS_DIR"] = tmpdir
-                os.environ["DISCOVERY_QUERY_PAUSE_MS"] = "250"
+                os.environ["DISCOVERY_QUERY_PAUSE_MS"] = "500"
 
                 res = worker.run_discovery("detective_test", ["ЖК Москва", "СНТ Берёзка"], base_url=base_url)
 

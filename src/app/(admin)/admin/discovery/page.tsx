@@ -77,11 +77,15 @@ const QUERY_PRESETS: Array<{ label: string; queries: string[] }> = [
     label: 'Подслушано (МО)',
     queries: [
       'Подслушано',
-      'Балашиха',
-      'Одинцово',
+      'Щелково',
+      'Королев',
+      'Ивантеевка',
       'Мытищи',
+      'Химки',
       'Красногорск',
-      'Подольск',
+      'Одинцово',
+      'Люберцы',
+      'Балашиха',
     ],
   },
   {
@@ -134,6 +138,9 @@ export default function DiscoveryPage() {
   const [loading, setLoading] = useState(true);
   const [savingQueries, setSavingQueries] = useState(false);
   const [running, setRunning] = useState(false);
+  const [runStartedAt, setRunStartedAt] = useState<string | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [resetting, setResetting] = useState(false);
   const [importing, setImporting] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -147,10 +154,15 @@ export default function DiscoveryPage() {
         runs: Run[];
         settings?: DetectiveSettings;
         hasActiveAccount?: boolean;
+        runState?: { running: boolean; startedAt: string | null };
       };
       setChats(data.chats);
       setRuns(data.runs);
       if (typeof data.hasActiveAccount === 'boolean') setHasActiveAccount(data.hasActiveAccount);
+      if (data.runState) {
+        setRunning(data.runState.running);
+        setRunStartedAt(data.runState.startedAt);
+      }
       if (data.settings && (syncForm || !settingsLoaded)) {
         setQueriesText(data.settings.queries.join('\n'));
         setUseMaxSearch(data.settings.useMaxSearch);
@@ -165,6 +177,26 @@ export default function DiscoveryPage() {
   }, [settingsLoaded]);
 
   useEffect(() => { void load(true); }, [load]);
+
+  // Автообновление, пока на сервере выполняется поиск (работает даже после ухода и возврата на страницу).
+  useEffect(() => {
+    if (!running) {
+      setElapsedSec(0);
+      return;
+    }
+    const updateElapsed = () => {
+      if (!runStartedAt) return;
+      const diff = Math.max(0, Math.floor((Date.now() - new Date(runStartedAt).getTime()) / 1000));
+      setElapsedSec(diff);
+    };
+    updateElapsed();
+    const tick = setInterval(updateElapsed, 1000);
+    const poll = setInterval(() => { void load(false); }, 4000);
+    return () => {
+      clearInterval(tick);
+      clearInterval(poll);
+    };
+  }, [running, runStartedAt, load]);
 
   const parsedQueriesCount = useMemo(
     () => queriesText.split(/[\r\n|]+/).map((line) => line.trim()).filter((line) => line.length >= 2).length,
@@ -232,26 +264,50 @@ export default function DiscoveryPage() {
   };
 
   const run = async () => {
+    if (running) return;
     setRunning(true);
+    setRunStartedAt(new Date().toISOString());
     setError('');
     setNotice('');
     try {
       const response = await fetch('/api/admin/discovery/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ queries: queriesText, useMaxSearch }),
+        body: JSON.stringify({ queries: queriesText, useMaxSearch, async: true }),
       });
-      const data = await response.json() as { message?: string; error?: string; inserted?: number; candidates?: number };
-      await load(false);
+      const data = await response.json() as { message?: string; error?: string; running?: boolean };
       if (!response.ok) {
+        setRunning(false);
+        setRunStartedAt(null);
         throw new Error(data.message || data.error || 'Поиск завершился с ошибкой');
       }
-      setNotice(data.message || 'Поиск завершён');
-      if ((data.inserted || 0) > 0) setFilterTab('PENDING');
+      setNotice('Поиск запущен в фоне — можно переходить в другие разделы, статус сохранится');
+      await load(false);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Ошибка поиска');
-    } finally {
       setRunning(false);
+      setRunStartedAt(null);
+      setError(reason instanceof Error ? reason.message : 'Ошибка поиска');
+    }
+  };
+
+  const resetRun = async () => {
+    setResetting(true);
+    setError('');
+    try {
+      const response = await fetch('/api/admin/discovery/chats', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'resetRun' }),
+      });
+      if (!response.ok) throw new Error('Не удалось сбросить запуск');
+      setRunning(false);
+      setRunStartedAt(null);
+      setNotice('Текущий запуск сброшен, можно запускать новый поиск');
+      await load(false);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Ошибка сброса');
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -391,7 +447,31 @@ export default function DiscoveryPage() {
         </div>
       )}
 
-      {notice && (
+      {running && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/60 bg-accent/10 p-4 text-sm text-white">
+          <div className="flex items-center gap-3">
+            <Loader2 className="animate-spin text-accent shrink-0" size={18} />
+            <div>
+              <p className="font-bold text-accent">
+                Идёт поиск чатов в MAX{elapsedSec > 0 ? ` · ${elapsedSec} сек.` : '…'}
+              </p>
+              <p className="text-xs text-zinc-300">
+                Можно переходить в другие разделы админки — результат появится здесь автоматически после завершения.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void resetRun()}
+            disabled={resetting}
+            className="rounded-lg border border-zinc-600 bg-zinc-900 px-3 py-1.5 text-xs font-bold uppercase text-zinc-200 hover:border-red-500 hover:text-red-300 disabled:opacity-50"
+          >
+            {resetting ? 'Сброс…' : 'Сбросить запуск'}
+          </button>
+        </div>
+      )}
+
+      {notice && !running && (
         <div className="rounded-xl border border-emerald-700/70 bg-emerald-950/40 p-4 text-sm text-emerald-200">
           {notice}
         </div>
