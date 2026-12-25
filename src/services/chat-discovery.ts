@@ -47,6 +47,7 @@ export type DetectiveFilterSettings = {
 export type DetectiveSettings = DetectiveFilterSettings & {
   queries: string[];
   useMaxSearch: boolean;
+  useVkSearch: boolean;
 };
 
 const DEFAULT_FILTERS: DetectiveFilterSettings = {
@@ -153,6 +154,7 @@ export async function getDetectiveSettings(): Promise<DetectiveSettings> {
       return {
         queries: queries.length > 0 ? queries : fallbackQueries,
         useMaxSearch: typeof parsed?.useMaxSearch === 'boolean' ? parsed.useMaxSearch : true,
+        useVkSearch: typeof parsed?.useVkSearch === 'boolean' ? parsed.useVkSearch : true,
         minMembers: normalizeMinMembers(parsed?.minMembers, DEFAULT_FILTERS.minMembers),
         excludeNews: typeof parsed?.excludeNews === 'boolean' ? parsed.excludeNews : DEFAULT_FILTERS.excludeNews,
         excludeMasterCards: typeof parsed?.excludeMasterCards === 'boolean' ? parsed.excludeMasterCards : DEFAULT_FILTERS.excludeMasterCards,
@@ -163,12 +165,13 @@ export async function getDetectiveSettings(): Promise<DetectiveSettings> {
   } catch {
     // Используем настройки по умолчанию при повреждённом JSON.
   }
-  return { queries: fallbackQueries, useMaxSearch: true, ...DEFAULT_FILTERS };
+  return { queries: fallbackQueries, useMaxSearch: true, useVkSearch: true, ...DEFAULT_FILTERS };
 }
 
 export async function saveDetectiveSettings(input: {
   queries?: unknown;
   useMaxSearch?: unknown;
+  useVkSearch?: unknown;
   minMembers?: unknown;
   excludeNews?: unknown;
   excludeMasterCards?: unknown;
@@ -180,6 +183,7 @@ export async function saveDetectiveSettings(input: {
   const next: DetectiveSettings = {
     queries: nextQueries.length > 0 ? nextQueries : DEFAULT_QUERIES,
     useMaxSearch: typeof input.useMaxSearch === 'boolean' ? input.useMaxSearch : current.useMaxSearch,
+    useVkSearch: typeof input.useVkSearch === 'boolean' ? input.useVkSearch : current.useVkSearch,
     minMembers: input.minMembers !== undefined ? normalizeMinMembers(input.minMembers, current.minMembers) : current.minMembers,
     excludeNews: typeof input.excludeNews === 'boolean' ? input.excludeNews : current.excludeNews,
     excludeMasterCards: typeof input.excludeMasterCards === 'boolean' ? input.excludeMasterCards : current.excludeMasterCards,
@@ -565,6 +569,7 @@ export async function importBulkTargetChats(rawText: unknown, activate = false) 
 export async function runChatDiscovery(options?: {
   queries?: unknown;
   useMaxSearch?: boolean;
+  useVkSearch?: boolean;
   minMembers?: number;
   excludeNews?: boolean;
   excludeMasterCards?: boolean;
@@ -581,6 +586,7 @@ export async function runChatDiscovery(options?: {
     const overrideQueries = options?.queries !== undefined ? normalizeDetectiveQueries(options.queries) : [];
     const queries = overrideQueries.length > 0 ? overrideQueries : saved.queries;
     const useMaxSearch = typeof options?.useMaxSearch === 'boolean' ? options.useMaxSearch : saved.useMaxSearch;
+    const useVkSearch = typeof options?.useVkSearch === 'boolean' ? options.useVkSearch : saved.useVkSearch;
     const filters: DetectiveFilterSettings = {
       minMembers: options?.minMembers !== undefined ? normalizeMinMembers(options.minMembers, saved.minMembers) : saved.minMembers,
       excludeNews: typeof options?.excludeNews === 'boolean' ? options.excludeNews : saved.excludeNews,
@@ -590,11 +596,11 @@ export async function runChatDiscovery(options?: {
     };
 
     const googleEnabled = Boolean(process.env.DISCOVERY_GOOGLE_API_KEY && process.env.DISCOVERY_GOOGLE_CX);
-    const vkToken = await resolveDetectiveVkToken();
+    const vkToken = useVkSearch ? await resolveDetectiveVkToken() : null;
     const vkEnabled = Boolean(vkToken);
     const providerLabel = useMaxSearch
-      ? (googleEnabled || vkEnabled ? 'MAX+API' : 'MAX')
-      : 'ALL';
+      ? (googleEnabled || vkEnabled ? 'MAX+VK' : 'MAX')
+      : (vkEnabled ? 'VK' : 'ALL');
 
     const run = await prisma.discoveryRun.create({ data: { provider: providerLabel } });
     runId = run.id;

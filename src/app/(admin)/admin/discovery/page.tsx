@@ -48,6 +48,7 @@ type Run = {
 type DetectiveSettings = {
   queries: string[];
   useMaxSearch: boolean;
+  useVkSearch: boolean;
   minMembers: number;
   excludeNews: boolean;
   excludeMasterCards: boolean;
@@ -166,10 +167,9 @@ export default function DiscoveryPage() {
   const [savingVkToken, setSavingVkToken] = useState(false);
   const [queriesText, setQueriesText] = useState('');
   const [useMaxSearch, setUseMaxSearch] = useState(true);
+  const [useVkSearch, setUseVkSearch] = useState(true);
   const [minMembers, setMinMembers] = useState(300);
-  const [excludeNews, setExcludeNews] = useState(true);
-  const [excludeMasterCards, setExcludeMasterCards] = useState(true);
-  const [onlyOrderKeywords, setOnlyOrderKeywords] = useState(false);
+  const [filterJunk, setFilterJunk] = useState(true);
   const [onlyGroupChats, setOnlyGroupChats] = useState(true);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
 
@@ -210,10 +210,9 @@ export default function DiscoveryPage() {
       if (data.settings && (syncForm || !settingsLoaded)) {
         setQueriesText(data.settings.queries.join('\n'));
         setUseMaxSearch(data.settings.useMaxSearch);
+        setUseVkSearch(data.settings.useVkSearch ?? true);
         setMinMembers(data.settings.minMembers ?? 300);
-        setExcludeNews(data.settings.excludeNews ?? true);
-        setExcludeMasterCards(data.settings.excludeMasterCards ?? true);
-        setOnlyOrderKeywords(data.settings.onlyOrderKeywords ?? false);
+        setFilterJunk((data.settings.excludeNews ?? true) || (data.settings.excludeMasterCards ?? true));
         setOnlyGroupChats(data.settings.onlyGroupChats ?? true);
         setSettingsLoaded(true);
       }
@@ -300,10 +299,11 @@ export default function DiscoveryPage() {
           action: 'saveSettings',
           queries: queriesText,
           useMaxSearch,
+          useVkSearch,
           minMembers,
-          excludeNews,
-          excludeMasterCards,
-          onlyOrderKeywords,
+          excludeNews: filterJunk,
+          excludeMasterCards: filterJunk,
+          onlyOrderKeywords: false,
           onlyGroupChats,
         }),
       });
@@ -312,10 +312,9 @@ export default function DiscoveryPage() {
       if (data.settings) {
         setQueriesText(data.settings.queries.join('\n'));
         setUseMaxSearch(data.settings.useMaxSearch);
+        setUseVkSearch(data.settings.useVkSearch);
         setMinMembers(data.settings.minMembers);
-        setExcludeNews(data.settings.excludeNews);
-        setExcludeMasterCards(data.settings.excludeMasterCards);
-        setOnlyOrderKeywords(data.settings.onlyOrderKeywords);
+        setFilterJunk(data.settings.excludeNews || data.settings.excludeMasterCards);
         setOnlyGroupChats(data.settings.onlyGroupChats);
       }
       setNotice('Запросы и фильтры отбора сохранены');
@@ -339,10 +338,11 @@ export default function DiscoveryPage() {
         body: JSON.stringify({
           queries: queriesText,
           useMaxSearch,
+          useVkSearch,
           minMembers,
-          excludeNews,
-          excludeMasterCards,
-          onlyOrderKeywords,
+          excludeNews: filterJunk,
+          excludeMasterCards: filterJunk,
+          onlyOrderKeywords: false,
           onlyGroupChats,
           async: true,
         }),
@@ -624,147 +624,193 @@ export default function DiscoveryPage() {
             />
           </div>
 
-          <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-zinc-300">Фильтры отбора чатов</span>
-              <span className="text-[11px] text-zinc-400">Отсеивают мелкие каналы, новости и визитки мастеров до добавления</span>
-            </div>
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5 space-y-3.5">
+            <div className="space-y-2">
+              <span className="block text-xs font-bold uppercase tracking-wider text-zinc-300">1. Где искать</span>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <label className={`flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 text-xs transition-colors ${useMaxSearch ? 'border-accent/60 bg-accent/5 text-white' : 'border-zinc-800 bg-zinc-900/60 text-zinc-400'}`}>
+                  <input
+                    type="checkbox"
+                    checked={useMaxSearch}
+                    onChange={(event) => setUseMaxSearch(event.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-zinc-600 bg-zinc-950 accent-yellow-400"
+                  />
+                  <span>
+                    <strong className="block text-white">Внутри MAX</strong>
+                    <span className="mt-0.5 block text-[11px] text-zinc-400">
+                      Ищет через поиск MAX и заглядывает в описания каналов за ссылками на общие чаты.
+                    </span>
+                  </span>
+                </label>
 
-            <div className="space-y-1.5">
-              <span className="block text-xs text-zinc-400">Минимум участников в чате / канале</span>
-              <div className="flex flex-wrap gap-1.5">
-                {MIN_MEMBERS_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => setMinMembers(opt.value)}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors ${
-                      minMembers === opt.value
-                        ? 'border-accent bg-accent text-black'
-                        : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500 hover:text-white'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+                <label className={`flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 text-xs transition-colors ${useVkSearch ? 'border-accent/60 bg-accent/5 text-white' : 'border-zinc-800 bg-zinc-900/60 text-zinc-400'}`}>
+                  <input
+                    type="checkbox"
+                    checked={useVkSearch}
+                    onChange={(event) => setUseVkSearch(event.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-zinc-600 bg-zinc-950 accent-yellow-400"
+                  />
+                  <span className="flex-1">
+                    <span className="flex flex-wrap items-center justify-between gap-1.5">
+                      <strong className="text-white">В постах ВКонтакте</strong>
+                      <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold uppercase ${hasVkToken ? 'border-emerald-700 bg-emerald-950/60 text-emerald-300' : 'border-amber-700/70 bg-amber-950/40 text-amber-300'}`}>
+                        {hasVkToken ? 'Подключён' : 'Нужен ключ'}
+                      </span>
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-zinc-400">
+                      Ищет пригласительные ссылки max.ru/join в открытых группах ЖК, СНТ и городов. Можно включать отдельно без MAX.
+                    </span>
+                  </span>
+                </label>
               </div>
             </div>
 
-            <div className="grid gap-2 sm:grid-cols-2">
-              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-accent/40 bg-accent/5 p-2.5 text-xs text-white sm:col-span-2">
-                <input
-                  type="checkbox"
-                  checked={onlyGroupChats}
-                  onChange={(event) => setOnlyGroupChats(event.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-zinc-600 bg-zinc-950 accent-yellow-400"
-                />
-                <span>
-                  <strong className="text-accent">Только живые общие чаты (max.ru/join/...), без админских каналов</strong>
-                  <span className="mt-0.5 block text-[11px] text-zinc-300">
-                    Отсекает рекламные каналы с кнопкой «Подписаться» и ищет именно пригласительные ссылки в общие чаты жильцов (в описаниях и закрепах каналов MAX и в постах ВКонтакте).
+            <div className="space-y-2 border-t border-zinc-800/80 pt-3">
+              <span className="block text-xs font-bold uppercase tracking-wider text-zinc-300">2. Что отбирать</span>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => setOnlyGroupChats(true)}
+                  className={`rounded-lg border p-3 text-left text-xs transition-colors ${
+                    onlyGroupChats
+                      ? 'border-accent bg-accent/10 text-white'
+                      : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                  }`}
+                >
+                  <strong className={onlyGroupChats ? 'text-accent' : 'text-zinc-200'}>Только живые общие чаты (max.ru/join)</strong>
+                  <span className="mt-1 block text-[11px] text-zinc-400">
+                    Только чаты, где переписываются жильцы и клиенты. Админские каналы с рекламой не попадают.
                   </span>
-                </span>
-              </label>
-              <label className="flex cursor-pointer items-start gap-2.5 text-xs text-zinc-200">
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOnlyGroupChats(false)}
+                  className={`rounded-lg border p-3 text-left text-xs transition-colors ${
+                    !onlyGroupChats
+                      ? 'border-accent bg-accent/10 text-white'
+                      : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                  }`}
+                >
+                  <strong className={!onlyGroupChats ? 'text-accent' : 'text-zinc-200'}>Все площадки (чаты + каналы)</strong>
+                  <span className="mt-1 block text-[11px] text-zinc-400">
+                    Подойдёт для поиска крупных каналов-досок объявлений и бирж подработок с предложкой.
+                  </span>
+                </button>
+              </div>
+
+              {onlyGroupChats ? (
+                <p className="text-[11px] text-zinc-400">
+                  Для пригласительных ссылок max.ru/join MAX скрывает число участников до вступления, поэтому отбор по размеру здесь не применяется.
+                </p>
+              ) : (
+                <div className="space-y-1.5 pt-1">
+                  <span className="block text-xs text-zinc-400">Минимум участников в публичном канале</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {MIN_MEMBERS_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setMinMembers(opt.value)}
+                        className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors ${
+                          minMembers === opt.value
+                            ? 'border-accent bg-accent text-black'
+                            : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <label className="flex cursor-pointer items-center gap-2.5 pt-1 text-xs text-zinc-200">
                 <input
                   type="checkbox"
-                  checked={excludeNews}
-                  onChange={(event) => setExcludeNews(event.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-zinc-600 bg-zinc-950 accent-yellow-400"
+                  checked={filterJunk}
+                  onChange={(event) => setFilterJunk(event.target.checked)}
+                  className="h-4 w-4 rounded border-zinc-600 bg-zinc-950 accent-yellow-400"
                 />
-                <span>Отсеивать новостные каналы, ЧП и СМИ</span>
-              </label>
-              <label className="flex cursor-pointer items-start gap-2.5 text-xs text-zinc-200">
-                <input
-                  type="checkbox"
-                  checked={excludeMasterCards}
-                  onChange={(event) => setExcludeMasterCards(event.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-zinc-600 bg-zinc-950 accent-yellow-400"
-                />
-                <span>Отсеивать личные каналы-визитки и портфолио мастеров</span>
-              </label>
-              <label className="flex cursor-pointer items-start gap-2.5 text-xs text-zinc-200 sm:col-span-2">
-                <input
-                  type="checkbox"
-                  checked={onlyOrderKeywords}
-                  onChange={(event) => setOnlyOrderKeywords(event.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-zinc-600 bg-zinc-950 accent-yellow-400"
-                />
-                <span>Строгий режим: оставлять только чаты объявлений, барахолок, ЖК, СНТ, «Подслушано» и шабашек</span>
+                <span>Отсеивать новостные каналы, ЧП и личные визитки мастеров</span>
               </label>
             </div>
           </div>
 
-          <details className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 text-xs">
+          <details open={!hasVkToken && useVkSearch} className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5 text-xs">
             <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 font-bold text-zinc-200">
-              <span>Поиск закрытых живых чатов (max.ru/join) через ВКонтакте</span>
-              <span className={`rounded border px-2 py-0.5 text-[10px] uppercase ${hasVkToken ? 'border-emerald-700 bg-emerald-950/60 text-emerald-300' : 'border-zinc-700 bg-zinc-900 text-zinc-400'}`}>
-                {hasVkToken ? 'Подключён' : 'Не подключён'}
+              <span>Настройка поиска во ВКонтакте (пошаговая инструкция)</span>
+              <span className={`rounded border px-2 py-0.5 text-[10px] uppercase ${hasVkToken ? 'border-emerald-700 bg-emerald-950/60 text-emerald-300' : 'border-amber-700/70 bg-amber-950/40 text-amber-300'}`}>
+                {hasVkToken ? 'Ключ сохранён' : 'Не подключён'}
               </span>
             </summary>
-            <p className="mt-2 text-zinc-400">
-              Обычные домовые чаты ЖК и СНТ не видны в поиске MAX, но их пригласительные ссылки массово публикуют в группах ВКонтакте. Вставьте сервисный ключ доступа (токен) ВКонтакте — он сохранится в зашифрованном виде, и Детектив будет сам искать посты с max.ru/join по вашим запросам.
-            </p>
-            <div className="mt-2.5 flex flex-wrap items-center gap-2">
-              <input
-                type="password"
-                value={vkTokenInput}
-                onChange={(event) => setVkTokenInput(event.target.value)}
-                placeholder={hasVkToken ? 'Токен уже сохранён (введите новый, чтобы заменить)' : 'Вставьте токен ВКонтакте…'}
-                className="min-h-10 min-w-[220px] flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-accent focus:outline-none"
-              />
-              <button
-                type="button"
-                disabled={savingVkToken || !vkTokenInput.trim()}
-                onClick={() => void saveVkToken(false)}
-                className="min-h-10 rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 text-xs font-bold uppercase text-white hover:border-accent disabled:opacity-50"
-              >
-                Сохранить токен
-              </button>
-              {hasVkToken && (
+
+            <div className="mt-3 space-y-2.5 text-zinc-300">
+              <p className="text-zinc-400">
+                Для поиска по открытым постам ВКонтакте нужен именно <strong className="text-white">Сервисный ключ доступа</strong> (не токен группы и не доступ к личной странице — он умеет только искать открытые публикации).
+              </p>
+              <ol className="list-decimal space-y-1.5 pl-5 text-zinc-300">
+                <li>
+                  Откройте кабинет разработчиков ВКонтакте:{' '}
+                  <a href="https://dev.vk.com/ru/admin/apps-list" target="_blank" rel="noreferrer" className="text-accent underline hover:text-white">
+                    dev.vk.com/ru/admin/apps-list
+                  </a>{' '}
+                  и войдите в свой аккаунт ВК.
+                </li>
+                <li>Нажмите кнопку <strong className="text-white">«Создать»</strong> (или откройте любое уже созданное своё приложение).</li>
+                <li>Введите любое название (например, «Поиск чатов»), выберите тип <strong className="text-white">«Веб»</strong> (или «Standalone»). Если спросит адрес сайта — укажите адрес вашего сайта.</li>
+                <li>После создания перейдите в раздел <strong className="text-white">«Настройки»</strong> слева.</li>
+                <li>Найдите строку <strong className="text-white">«Сервисный ключ доступа»</strong>, нажмите «Показать» / скопируйте длинный код и вставьте его в поле ниже.</li>
+              </ol>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <input
+                  type="password"
+                  value={vkTokenInput}
+                  onChange={(event) => setVkTokenInput(event.target.value)}
+                  placeholder={hasVkToken ? 'Сервисный ключ уже сохранён (введите новый, чтобы заменить)' : 'Вставьте «Сервисный ключ доступа» ВКонтакте…'}
+                  className="min-h-10 min-w-[220px] flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-accent focus:outline-none"
+                />
                 <button
                   type="button"
-                  disabled={savingVkToken}
-                  onClick={() => void saveVkToken(true)}
-                  className="min-h-10 rounded-lg border border-red-800/80 bg-red-950/40 px-3 text-xs font-bold uppercase text-red-300 hover:bg-red-900/40 disabled:opacity-50"
+                  disabled={savingVkToken || !vkTokenInput.trim()}
+                  onClick={() => void saveVkToken(false)}
+                  className="min-h-10 rounded-lg border border-accent/60 bg-accent px-4 text-xs font-bold uppercase text-black hover:opacity-90 disabled:opacity-50"
                 >
-                  Удалить
+                  Сохранить ключ
                 </button>
-              )}
+                {hasVkToken && (
+                  <button
+                    type="button"
+                    disabled={savingVkToken}
+                    onClick={() => void saveVkToken(true)}
+                    className="min-h-10 rounded-lg border border-red-800/80 bg-red-950/40 px-3 text-xs font-bold uppercase text-red-300 hover:bg-red-900/40 disabled:opacity-50"
+                  >
+                    Удалить
+                  </button>
+                )}
+              </div>
             </div>
           </details>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <label className="flex cursor-pointer items-center gap-2.5 text-sm text-zinc-200">
-              <input
-                type="checkbox"
-                checked={useMaxSearch}
-                onChange={(event) => setUseMaxSearch(event.target.checked)}
-                className="h-4 w-4 rounded border-zinc-600 bg-zinc-950 accent-yellow-400"
-              />
-              <span>Искать напрямую в поиске MAX (рекомендуется)</span>
-            </label>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void saveQueries()}
-                disabled={savingQueries || running}
-                className="flex min-h-10 items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 text-xs font-bold uppercase text-zinc-200 hover:border-accent hover:text-white disabled:opacity-50"
-              >
-                {savingQueries ? <Loader2 className="animate-spin" size={14} /> : <Save size={14} />}
-                <span>Сохранить запросы</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void run()}
-                disabled={running || parsedQueriesCount === 0}
-                className="flex min-h-10 items-center gap-2 rounded-lg border border-accent/60 bg-accent px-4 text-xs font-bold uppercase text-black hover:opacity-90 disabled:opacity-50"
-              >
-                {running ? <Loader2 className="animate-spin" size={14} /> : <Search size={14} />}
-                <span>{running ? 'Ищу чаты…' : 'Найти чаты сейчас'}</span>
-              </button>
-            </div>
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => void saveQueries()}
+              disabled={savingQueries || running}
+              className="flex min-h-10 items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 text-xs font-bold uppercase text-zinc-200 hover:border-accent hover:text-white disabled:opacity-50"
+            >
+              {savingQueries ? <Loader2 className="animate-spin" size={14} /> : <Save size={14} />}
+              <span>Сохранить настройки</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void run()}
+              disabled={running || parsedQueriesCount === 0 || (!useMaxSearch && (!useVkSearch || !hasVkToken))}
+              className="flex min-h-10 items-center gap-2 rounded-lg border border-accent/60 bg-accent px-4 text-xs font-bold uppercase text-black hover:opacity-90 disabled:opacity-50"
+            >
+              {running ? <Loader2 className="animate-spin" size={14} /> : <Search size={14} />}
+              <span>{running ? 'Ищу чаты…' : 'Найти чаты сейчас'}</span>
+            </button>
           </div>
         </div>
       </section>

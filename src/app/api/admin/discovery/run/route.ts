@@ -11,6 +11,7 @@ export async function POST(request: Request) {
   let options: {
     queries?: unknown;
     useMaxSearch?: boolean;
+    useVkSearch?: boolean;
     minMembers?: number;
     excludeNews?: boolean;
     excludeMasterCards?: boolean;
@@ -24,6 +25,7 @@ export async function POST(request: Request) {
       const body = JSON.parse(raw) as {
         queries?: unknown;
         useMaxSearch?: unknown;
+        useVkSearch?: unknown;
         minMembers?: unknown;
         excludeNews?: unknown;
         excludeMasterCards?: unknown;
@@ -34,6 +36,7 @@ export async function POST(request: Request) {
       if (body && typeof body === 'object') {
         runAsync = body.async === true;
         const useMaxSearch = typeof body.useMaxSearch === 'boolean' ? body.useMaxSearch : undefined;
+        const useVkSearch = typeof body.useVkSearch === 'boolean' ? body.useVkSearch : undefined;
         const excludeNews = typeof body.excludeNews === 'boolean' ? body.excludeNews : undefined;
         const excludeMasterCards = typeof body.excludeMasterCards === 'boolean' ? body.excludeMasterCards : undefined;
         const onlyOrderKeywords = typeof body.onlyOrderKeywords === 'boolean' ? body.onlyOrderKeywords : undefined;
@@ -41,6 +44,7 @@ export async function POST(request: Request) {
         if (
           body.queries !== undefined
           || useMaxSearch !== undefined
+          || useVkSearch !== undefined
           || body.minMembers !== undefined
           || excludeNews !== undefined
           || excludeMasterCards !== undefined
@@ -50,6 +54,7 @@ export async function POST(request: Request) {
           const saved = await saveDetectiveSettings({
             queries: body.queries,
             useMaxSearch,
+            useVkSearch,
             minMembers: body.minMembers,
             excludeNews,
             excludeMasterCards,
@@ -59,6 +64,7 @@ export async function POST(request: Request) {
           options = {
             queries: saved.queries,
             useMaxSearch: saved.useMaxSearch,
+            useVkSearch: saved.useVkSearch,
             minMembers: saved.minMembers,
             excludeNews: saved.excludeNews,
             excludeMasterCards: saved.excludeMasterCards,
