@@ -1,25 +1,49 @@
 import 'server-only';
 
+import { spawn } from 'child_process';
 import { randomUUID } from 'crypto';
+import path from 'path';
 import { prisma } from '@/lib/prisma';
 import { normalizeMaxChatUrl } from '@/lib/max-chat-url';
+import {
+  assertSessionId,
+  decryptProxyUrl,
+  parserSessionDirectory,
+  sessionFileExists,
+  synchronizeParserSessionFiles,
+} from '@/lib/parser-accounts';
+import { parserPythonExecutable, parserPythonSpawnError } from '@/lib/python-runtime';
 
 const GOOGLE_URL = 'https://customsearch.googleapis.com/customsearch/v1';
 const VK_URL = 'https://api.vk.com/method/newsfeed.search';
 const LEASE_ID = 'max-chat-discovery';
+const DETECTIVE_SETTINGS_KEY = 'max_detective_settings';
 const URL_PATTERN = /(?:https?:\/\/)?(?:web\.)?max\.ru\/[\p{L}\p{N}._~!$&()*+,;=:@%/?#-]+/giu;
-const BLOCKED_PATHS = new Set(['login', 'download', 'support', 'privacy', 'terms', 'about']);
+const BLOCKED_PATHS = new Set(['login', 'download', 'support', 'privacy', 'terms', 'about', 'u', 'a', 'settings', 'calls', 'contacts']);
 const DEFAULT_QUERIES = [
-  'site:max.ru строительство ремонт заказ',
-  'site:max.ru новостройки жильцы чат',
-  'site:max.ru грузчики переезд заказ',
-  'site:max.ru электрик сантехник мастер',
+  'ЖК чат жильцов Москва',
+  'коттеджный поселок чат',
+  'СНТ чат объявления',
+  'подслушано Подмосковье',
+  'мастер на час ремонт',
+  'электрик сантехник услуги',
 ];
 
-type Provider = 'GOOGLE' | 'VK' | 'SEED' | 'MANUAL';
+type Provider = 'MAX' | 'GOOGLE' | 'VK' | 'SEED' | 'MANUAL';
 type Candidate = { url: string; name: string | null; provider: Provider; source: string | null; score: number };
 type Stats = { skipped: boolean; queries: number; candidates: number; inserted: number; activated: number; updated: number; errors: string[] };
 export type DiscoveryResult = Stats & { success: boolean; message: string };
+export type DetectiveSettings = {
+  queries: string[];
+  useMaxSearch: boolean;
+};
+
+type MaxWorkerPayload = {
+  status?: string;
+  queries_run?: number;
+  candidates?: Array<{ url?: unknown; name?: unknown; members?: unknown; query?: unknown }>;
+  error?: unknown;
+};
 
 function envInt(name: string, fallback: number, min: number, max: number): number {
   const value = Number.parseInt(process.env[name] || '', 10);
@@ -36,7 +60,72 @@ function safeError(error: unknown): string {
   return (error instanceof Error ? error.message : String(error))
     .replace(/([?&](?:key|access_token)=)[^&\s]+/gi, '$1***')
     .replace(/(Bearer\s+)[^\s]+/gi, '$1***')
+    .replace(/\b(?:https?|socks5h?):\/\/[^\s]+/gi, '[proxy скрыт]')
     .slice(0, 500);
+}
+
+export function normalizeDetectiveQueries(input: unknown): string[] {
+  const rawItems: string[] = [];
+  if (Array.isArray(input)) {
+    for (const item of input) {
+      if (typeof item === 'string') rawItems.push(...item.split(/[\r\n|]+/));
+    }
+  } else if (typeof input === 'string') {
+    rawItems.push(...input.split(/[\r\n|]+/));
+  }
+
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const raw of rawItems) {
+    const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, 100);
+    if (cleaned.length < 2) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push(cleaned);
+    if (normalized.length >= 20) break;
+  }
+  return normalized;
+}
+
+export async function getDetectiveSettings(): Promise<DetectiveSettings> {
+  const fallbackQueries = normalizeDetectiveQueries(process.env.DISCOVERY_QUERIES || DEFAULT_QUERIES);
+  try {
+    const row = await prisma.setting.findUnique({ where: { key: DETECTIVE_SETTINGS_KEY } });
+    if (row?.value) {
+      const parsed = JSON.parse(row.value) as { queries?: unknown; useMaxSearch?: unknown };
+      const queries = normalizeDetectiveQueries(parsed?.queries);
+      return {
+        queries: queries.length > 0 ? queries : fallbackQueries,
+        useMaxSearch: typeof parsed?.useMaxSearch === 'boolean' ? parsed.useMaxSearch : true,
+      };
+    }
+  } catch {
+    // Используем настройки по умолчанию при повреждённом JSON.
+  }
+  return { queries: fallbackQueries, useMaxSearch: true };
+}
+
+export async function saveDetectiveSettings(input: { queries?: unknown; useMaxSearch?: unknown }): Promise<DetectiveSettings> {
+  const current = await getDetectiveSettings();
+  const nextQueries = input.queries !== undefined ? normalizeDetectiveQueries(input.queries) : current.queries;
+  const next: DetectiveSettings = {
+    queries: nextQueries.length > 0 ? nextQueries : DEFAULT_QUERIES,
+    useMaxSearch: typeof input.useMaxSearch === 'boolean' ? input.useMaxSearch : current.useMaxSearch,
+  };
+  await prisma.setting.upsert({
+    where: { key: DETECTIVE_SETTINGS_KEY },
+    create: { key: DETECTIVE_SETTINGS_KEY, value: JSON.stringify(next) },
+    update: { value: JSON.stringify(next) },
+  });
+  return next;
+}
+
+export async function hasActiveMaxAccountForDiscovery(): Promise<boolean> {
+  const count = await prisma.maksAccount.count({
+    where: { active: true, status: { in: ['ACTIVE', 'COOLDOWN', 'PROXY_ERROR'] } },
+  });
+  return count > 0;
 }
 
 export function normalizeDiscoveredChatUrl(value: unknown): string {
@@ -81,8 +170,9 @@ async function google(query: string): Promise<Candidate[]> {
   const key = process.env.DISCOVERY_GOOGLE_API_KEY?.trim();
   const cx = process.env.DISCOVERY_GOOGLE_CX?.trim();
   if (!key || !cx) return [];
+  const scopedQuery = /\bsite:max\.ru\b/i.test(query) ? query : `site:max.ru ${query}`;
   const url = new URL(GOOGLE_URL);
-  url.search = new URLSearchParams({ key, cx, q: query, num: '10', safe: 'active', gl: 'ru' }).toString();
+  url.search = new URLSearchParams({ key, cx, q: scopedQuery, num: '10', safe: 'active', gl: 'ru' }).toString();
   const payload = await json(url) as { items?: Array<{ link?: unknown; title?: unknown; snippet?: unknown }> };
   return (payload.items || []).flatMap((item) => {
     const name = text(item.title, 160);
@@ -107,6 +197,157 @@ async function vk(query: string): Promise<Candidate[]> {
     const source = typeof row.source_id === 'number' && typeof row.id === 'number' ? `https://vk.com/wall${row.source_id}_${row.id}` : null;
     return fromText(body, { provider: 'VK', name: text(body, 160), source, score: 88 });
   });
+}
+
+function runMaxWorkerProcess(sessionId: string, queries: string[], proxyUrl: string | null): Promise<MaxWorkerPayload> {
+  const scriptPath = path.join(process.cwd(), 'scripts', 'max_discovery_worker.py');
+  const timeoutMs = envInt('DISCOVERY_MAX_TIMEOUT_MS', 150_000, 20_000, 300_000);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+
+    const child = spawn(parserPythonExecutable(), [scriptPath, sessionId], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        PYTHONIOENCODING: 'utf-8',
+        PYTHONUTF8: '1',
+        PARSER_SESSIONS_DIR: parserSessionDirectory(),
+        PARSER_PROXY_URL: proxyUrl || 'direct',
+        DISCOVERY_QUERIES_JSON: JSON.stringify(queries.slice(0, 10)),
+      },
+      shell: false,
+      windowsHide: true,
+    });
+
+    let stdout = '';
+    let stderr = '';
+    const maxOutputBytes = 2 * 1024 * 1024;
+
+    const timer = setTimeout(() => {
+      try { child.kill('SIGTERM'); } catch { /* ignore */ }
+      finish(() => reject(new Error('Превышено время поиска внутри MAX')));
+    }, timeoutMs);
+
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      const piece = chunk.toString();
+      if (Buffer.byteLength(stdout) + Buffer.byteLength(piece) <= maxOutputBytes) stdout += piece;
+    });
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      const piece = chunk.toString();
+      if (Buffer.byteLength(stderr) + Buffer.byteLength(piece) <= 64 * 1024) stderr += piece;
+    });
+
+    child.on('error', (error) => {
+      finish(() => reject(parserPythonSpawnError(error)));
+    });
+
+    child.on('close', (code) => {
+      const lines = stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      const lastLine = lines[lines.length - 1];
+      if (lastLine) {
+        try {
+          const parsed = JSON.parse(lastLine) as MaxWorkerPayload;
+          finish(() => resolve(parsed));
+          return;
+        } catch {
+          // Фолбэк на ошибку ниже.
+        }
+      }
+      const reason = stderr.trim() || `Поиск в MAX завершился с кодом ${code ?? 'unknown'}`;
+      finish(() => reject(new Error(safeError(reason))));
+    });
+  });
+}
+
+async function runMaxInternalDiscovery(queries: string[]): Promise<{
+  candidates: Candidate[];
+  queriesRun: number;
+  error: string | null;
+}> {
+  if (queries.length === 0) return { candidates: [], queriesRun: 0, error: null };
+
+  await synchronizeParserSessionFiles();
+  const accounts = await prisma.maksAccount.findMany({
+    where: { active: true, status: { in: ['ACTIVE', 'COOLDOWN', 'PROXY_ERROR'] } },
+    orderBy: [{ lastUsed: 'desc' }, { createdAt: 'desc' }],
+    take: 10,
+  });
+
+  // Предпочитаем аккаунт в статусе ACTIVE; состояние и файл сессии не изменяем.
+  const sortedAccounts = [...accounts].sort((a, b) => (a.status === 'ACTIVE' ? 0 : 1) - (b.status === 'ACTIVE' ? 0 : 1));
+  let chosen: (typeof sortedAccounts)[number] | null = null;
+  let chosenSessionId = '';
+  for (const account of sortedAccounts) {
+    try {
+      const sid = assertSessionId(account.sessionFile.replace(/\.json$/i, ''));
+      if (await sessionFileExists(sid)) {
+        chosen = account;
+        chosenSessionId = sid;
+        break;
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  if (!chosen || !chosenSessionId) {
+    return {
+      candidates: [],
+      queriesRun: 0,
+      error: 'Нет активного аккаунта MAX с сохранённой сессией. Подключите аккаунт в разделе «Настройки».',
+    };
+  }
+
+  let proxyUrl: string | null = 'direct';
+  try {
+    proxyUrl = decryptProxyUrl(chosen.proxyString) || 'direct';
+  } catch {
+    proxyUrl = 'direct';
+  }
+
+  const payload = await runMaxWorkerProcess(chosenSessionId, queries, proxyUrl);
+  const queriesRun = typeof payload.queries_run === 'number' && Number.isFinite(payload.queries_run)
+    ? Math.max(0, Math.min(20, Math.trunc(payload.queries_run)))
+    : 0;
+
+  const candidates: Candidate[] = [];
+  for (const item of payload.candidates || []) {
+    if (!item || typeof item !== 'object') continue;
+    try {
+      const normalizedUrl = normalizeDiscoveredChatUrl(item.url);
+      const name = text(item.name, 160);
+      const queryLabel = text(item.query, 80);
+      const members = typeof item.members === 'number' && Number.isFinite(item.members) && item.members > 0
+        ? Math.trunc(item.members)
+        : 0;
+      const sourceParts = [
+        queryLabel ? `MAX «${queryLabel}»` : 'Поиск MAX',
+        members > 0 ? `${members.toLocaleString('ru-RU')} уч.` : null,
+      ].filter(Boolean);
+      candidates.push({
+        url: normalizedUrl,
+        name,
+        provider: 'MAX',
+        source: sourceParts.join(' · ').slice(0, 240),
+        // Все найденные внутри MAX чаты сначала попадают «На проверку» (PENDING), чтобы администратор сам одобрял нужные.
+        score: 78,
+      });
+    } catch {
+      continue;
+    }
+  }
+
+  const workerError = payload.status && payload.status !== 'OK'
+    ? (text(payload.error, 300) || `Статус поиска MAX: ${payload.status}`)
+    : null;
+
+  return { candidates, queriesRun, error: workerError };
 }
 
 async function acquireLease(): Promise<string | null> {
@@ -141,7 +382,7 @@ async function store(candidate: Candidate, threshold: number): Promise<'inserted
   const activateNow = existing.status !== 'REJECTED' && !existing.active && activate;
   await prisma.targetChat.update({ where: { id: existing.id }, data: {
     name: existing.name || candidate.name,
-    discoveredFrom: existing.discoveredFrom || candidate.source,
+    discoveredFrom: candidate.source || existing.discoveredFrom,
     score: Math.max(existing.score, candidate.score), discoveryCount: { increment: 1 },
     lastDiscoveredAt: new Date(), status: activateNow ? 'ACTIVE' : existing.status,
     active: activateNow || existing.active,
@@ -151,37 +392,87 @@ async function store(candidate: Candidate, threshold: number): Promise<'inserted
 
 export async function addManualTargetChat(url: unknown, name?: unknown) {
   const normalized = normalizeDiscoveredChatUrl(url);
-  await store({ url: normalized, name: text(name, 160) || 'MAX-чат', provider: 'MANUAL', source: 'admin', score: 100 }, 100);
+  await store({ url: normalized, name: text(name, 160) || 'MAX-чат', provider: 'MANUAL', source: 'Добавлено вручную', score: 100 }, 100);
   return prisma.targetChat.findUnique({ where: { url: normalized } });
 }
 
-export async function runChatDiscovery(): Promise<DiscoveryResult> {
+export async function importBulkTargetChats(rawText: unknown, activate = false) {
+  const urls = extractMaxChatUrls(rawText);
+  if (urls.length === 0) throw new Error('В тексте не найдено корректных ссылок MAX (https://max.ru/...)');
+  const threshold = activate ? 0 : 101;
+  const counts = { total: urls.length, inserted: 0, activated: 0, updated: 0 };
+  for (const url of urls) {
+    const outcome = await store(
+      { url, name: null, provider: 'MANUAL', source: 'Массовый импорт', score: activate ? 100 : 80 },
+      threshold,
+    );
+    counts[outcome]++;
+  }
+  return counts;
+}
+
+export async function runChatDiscovery(options?: { queries?: unknown; useMaxSearch?: boolean }): Promise<DiscoveryResult> {
   const lease = await acquireLease();
   if (!lease) return { success: true, skipped: true, message: 'Поиск уже выполняется', queries: 0, candidates: 0, inserted: 0, activated: 0, updated: 0, errors: [] };
   const stats: Stats = { skipped: false, queries: 0, candidates: 0, inserted: 0, activated: 0, updated: 0, errors: [] };
   let runId: string | null = null;
   try {
-    const run = await prisma.discoveryRun.create({ data: { provider: 'ALL' } });
-    runId = run.id;
-    const queries = (process.env.DISCOVERY_QUERIES || DEFAULT_QUERIES.join('|')).split('|').map((q) => q.trim()).filter(Boolean).slice(0, 20);
-    const candidates = fromText(process.env.DISCOVERY_SEED_URLS || '', { provider: 'SEED', name: 'Импортированный источник', source: 'env', score: 100 });
+    const saved = await getDetectiveSettings();
+    const overrideQueries = options?.queries !== undefined ? normalizeDetectiveQueries(options.queries) : [];
+    const queries = overrideQueries.length > 0 ? overrideQueries : saved.queries;
+    const useMaxSearch = typeof options?.useMaxSearch === 'boolean' ? options.useMaxSearch : saved.useMaxSearch;
+
     const googleEnabled = Boolean(process.env.DISCOVERY_GOOGLE_API_KEY && process.env.DISCOVERY_GOOGLE_CX);
     const vkEnabled = Boolean(process.env.DISCOVERY_VK_TOKEN);
+    const providerLabel = useMaxSearch
+      ? (googleEnabled || vkEnabled ? 'MAX+API' : 'MAX')
+      : 'ALL';
+
+    const run = await prisma.discoveryRun.create({ data: { provider: providerLabel } });
+    runId = run.id;
+
+    const candidates = fromText(process.env.DISCOVERY_SEED_URLS || '', { provider: 'SEED', name: 'Импортированный источник', source: 'env', score: 100 });
+
+    if (useMaxSearch && queries.length > 0) {
+      try {
+        const maxResult = await runMaxInternalDiscovery(queries);
+        stats.queries += maxResult.queriesRun;
+        candidates.push(...maxResult.candidates);
+        if (maxResult.error) stats.errors.push(`MAX: ${safeError(maxResult.error)}`);
+      } catch (e) {
+        stats.errors.push(`MAX: ${safeError(e)}`);
+      }
+    }
+
     for (const query of queries) {
       if (googleEnabled) { stats.queries++; try { candidates.push(...await google(query)); } catch (e) { stats.errors.push(`Google: ${safeError(e)}`); } }
       if (vkEnabled) { stats.queries++; try { candidates.push(...await vk(query)); } catch (e) { stats.errors.push(`VK: ${safeError(e)}`); } }
     }
-    stats.skipped = !googleEnabled && !vkEnabled && candidates.length === 0;
+
+    stats.skipped = !useMaxSearch && !googleEnabled && !vkEnabled && candidates.length === 0;
     const unique = new Map<string, Candidate>();
-    for (const item of candidates) if (!unique.has(item.url) || item.score > unique.get(item.url)!.score) unique.set(item.url, item);
+    for (const item of candidates) {
+      const prev = unique.get(item.url);
+      if (!prev || item.score > prev.score || (!prev.name && item.name)) {
+        unique.set(item.url, prev && prev.score >= item.score ? { ...prev, name: prev.name || item.name } : item);
+      }
+    }
     stats.candidates = unique.size;
     const threshold = envInt('DISCOVERY_AUTO_ACTIVATE_SCORE', 85, 0, 100);
     for (const item of unique.values()) {
       try { stats[await store(item, threshold)]++; } catch (e) { stats.errors.push(`${item.provider}: ${safeError(e)}`); }
     }
+
     const success = stats.errors.length === 0;
-    const status = stats.skipped ? 'SKIPPED' : success ? 'SUCCESS' : 'PARTIAL';
-    const message = stats.skipped ? 'Провайдеры поиска не настроены' : `Найдено ${stats.candidates}, активировано ${stats.activated}`;
+    const status = stats.skipped ? 'SKIPPED' : success ? 'SUCCESS' : (stats.candidates > 0 || stats.queries > 0 ? 'PARTIAL' : 'FAILED');
+    const message = stats.skipped
+      ? 'Поиск отключён и внешние провайдеры не настроены'
+      : stats.candidates > 0
+        ? `Найдено ${stats.candidates}, новых на проверке ${stats.inserted}, активировано ${stats.activated}`
+        : stats.errors.length > 0
+          ? stats.errors[0]
+          : `Проверено запросов: ${stats.queries}, новых публичных чатов не найдено`;
+
     await prisma.discoveryRun.update({ where: { id: runId }, data: {
       status, queries: stats.queries, candidates: stats.candidates, inserted: stats.inserted,
       activated: stats.activated, error: stats.errors.join('; ').slice(0, 1000) || null, finishedAt: new Date(),

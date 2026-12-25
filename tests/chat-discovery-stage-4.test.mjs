@@ -55,8 +55,25 @@ test('активные TargetChat подключены к парсеру без 
 test('админка предоставляет контроль источников и историю запусков', () => {
   const page = read('src/app/(admin)/admin/discovery/page.tsx');
   const route = read('src/app/api/admin/discovery/chats/route.ts');
+  const layout = read('src/app/(admin)/layout.tsx');
   assert.match(page, /ЗАПУСТИТЬ ПОИСК/i);
   assert.match(page, /'ACTIVE' \| 'PENDING' \| 'REJECTED'/);
+  assert.match(page, /QUERY_PRESETS/);
   assert.match(route, /STATUSES/);
   assert.match(route, /addManualTargetChat/);
+  assert.match(route, /importBulkTargetChats/);
+  assert.match(route, /saveDetectiveSettings/);
+  assert.match(route, /approvePending/);
+  assert.match(layout, /\/admin\/discovery/);
+});
+
+test('поиск внутри MAX изолирован от parser_worker и не меняет аккаунты', () => {
+  const service = read('src/services/chat-discovery.ts');
+  const worker = read('scripts/max_discovery_worker.py');
+  assert.match(service, /spawn\(parserPythonExecutable\(\)/);
+  assert.match(service, /max_discovery_worker\.py/);
+  assert.doesNotMatch(service, /parser_worker\.py/);
+  assert.doesNotMatch(service, /prisma\.maksAccount\.(?:update|delete|create)/);
+  assert.match(worker, /load_session_readonly/);
+  assert.doesNotMatch(worker, /storage_state\s*\(\s*path=/);
 });

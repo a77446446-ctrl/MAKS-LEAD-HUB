@@ -1,7 +1,13 @@
 import { NextResponse } from 'next/server';
 import { adminGuard } from '@/lib/auth/admin-guard';
 import { prisma } from '@/lib/prisma';
-import { addManualTargetChat } from '@/services/chat-discovery';
+import {
+  addManualTargetChat,
+  getDetectiveSettings,
+  hasActiveMaxAccountForDiscovery,
+  importBulkTargetChats,
+  saveDetectiveSettings,
+} from '@/services/chat-discovery';
 
 export const runtime = 'nodejs';
 const STATUSES = new Set(['PENDING', 'ACTIVE', 'REJECTED']);
@@ -9,18 +15,42 @@ const STATUSES = new Set(['PENDING', 'ACTIVE', 'REJECTED']);
 export async function GET() {
   const denied = await adminGuard();
   if (denied) return denied;
-  const [chats, runs] = await Promise.all([
+  const [chats, runs, settings, hasActiveAccount] = await Promise.all([
     prisma.targetChat.findMany({ orderBy: [{ active: 'desc' }, { lastDiscoveredAt: 'desc' }], take: 500 }),
     prisma.discoveryRun.findMany({ orderBy: { startedAt: 'desc' }, take: 20 }),
+    getDetectiveSettings(),
+    hasActiveMaxAccountForDiscovery(),
   ]);
-  return NextResponse.json({ chats, runs });
+  return NextResponse.json({ chats, runs, settings, hasActiveAccount });
 }
 
 export async function POST(request: Request) {
   const denied = await adminGuard();
   if (denied) return denied;
   try {
-    const body = await request.json() as { url?: unknown; name?: unknown };
+    const body = await request.json() as {
+      action?: unknown;
+      url?: unknown;
+      name?: unknown;
+      text?: unknown;
+      activate?: unknown;
+      queries?: unknown;
+      useMaxSearch?: unknown;
+    };
+
+    if (body.action === 'saveSettings') {
+      const settings = await saveDetectiveSettings({
+        queries: body.queries,
+        useMaxSearch: typeof body.useMaxSearch === 'boolean' ? body.useMaxSearch : undefined,
+      });
+      return NextResponse.json({ settings });
+    }
+
+    if (body.action === 'bulkImport') {
+      const stats = await importBulkTargetChats(body.text, body.activate === true);
+      return NextResponse.json(stats, { status: 201 });
+    }
+
     const chat = await addManualTargetChat(body.url, body.name);
     return NextResponse.json(chat, { status: 201 });
   } catch (error) {
@@ -31,7 +61,16 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   const denied = await adminGuard();
   if (denied) return denied;
-  const body = await request.json() as { id?: unknown; status?: unknown; parseAll?: unknown; name?: unknown };
+  const body = await request.json() as { action?: unknown; id?: unknown; status?: unknown; parseAll?: unknown; name?: unknown };
+
+  if (body.action === 'approvePending') {
+    const updated = await prisma.targetChat.updateMany({
+      where: { status: 'PENDING' },
+      data: { status: 'ACTIVE', active: true, lastError: null },
+    });
+    return NextResponse.json({ count: updated.count });
+  }
+
   if (typeof body.id !== 'string' || typeof body.status !== 'string' || !STATUSES.has(body.status)) {
     return NextResponse.json({ error: 'Некорректный id или статус' }, { status: 400 });
   }
@@ -52,7 +91,11 @@ export async function DELETE(request: Request) {
   const denied = await adminGuard();
   if (denied) return denied;
   try {
-    const body = await request.json() as { id?: unknown };
+    const body = await request.json() as { action?: unknown; id?: unknown };
+    if (body.action === 'clearRejected') {
+      const removed = await prisma.targetChat.deleteMany({ where: { status: 'REJECTED' } });
+      return NextResponse.json({ ok: true, count: removed.count });
+    }
     if (typeof body.id !== 'string') {
       return NextResponse.json({ error: 'Некорректный id' }, { status: 400 });
     }
