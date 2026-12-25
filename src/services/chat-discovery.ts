@@ -21,12 +21,12 @@ const DETECTIVE_SETTINGS_KEY = 'max_detective_settings';
 const URL_PATTERN = /(?:https?:\/\/)?(?:web\.)?max\.ru\/[\p{L}\p{N}._~!$&()*+,;=:@%/?#-]+/giu;
 const BLOCKED_PATHS = new Set(['login', 'download', 'support', 'privacy', 'terms', 'about', 'u', 'a', 'settings', 'calls', 'contacts']);
 const DEFAULT_QUERIES = [
-  'ЖК чат жильцов Москва',
-  'коттеджный поселок чат',
-  'СНТ чат объявления',
-  'подслушано Подмосковье',
-  'мастер на час ремонт',
-  'электрик сантехник услуги',
+  'ЖК',
+  'Коттеджный',
+  'СНТ',
+  'Подслушано',
+  'Мастер на час',
+  'Ремонт квартир',
 ];
 
 type Provider = 'MAX' | 'GOOGLE' | 'VK' | 'SEED' | 'MANUAL';

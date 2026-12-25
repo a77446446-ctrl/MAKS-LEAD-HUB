@@ -132,8 +132,11 @@ def _extract_candidates_from_payload(obj, query, found_map, depth=0):
         obj.get("link")
         or obj.get("url")
         or obj.get("publicLink")
+        or obj.get("publicUrl")
+        or obj.get("channelLink")
         or obj.get("inviteLink")
         or obj.get("username")
+        or obj.get("alias")
         or obj.get("shortName")
         or obj.get("domain")
     )
@@ -143,12 +146,22 @@ def _extract_candidates_from_payload(obj, query, found_map, depth=0):
         or obj.get("subscribersCount")
         or obj.get("membersCount")
         or obj.get("participants_count")
+        or obj.get("members_count")
+        or obj.get("subscribers_count")
         or 0
     )
     if isinstance(raw_link, str) and raw_link.strip():
-        # Для username без домена принимаем только если есть название чата/канала или признак канала.
+        # Для username/alias без домена принимаем только если есть название чата/канала или признак канала.
         is_explicit_url = "max.ru/" in raw_link.lower() or raw_link.strip().startswith("@")
-        is_channel_obj = bool(title) and (chat_type in {"CHANNEL", "CHAT", "GROUP", "SUPERGROUP"} or "participantsCount" in obj or "subscribersCount" in obj or "link" in obj)
+        is_channel_obj = bool(title) and (
+            chat_type in {"CHANNEL", "CHAT", "GROUP", "SUPERGROUP"}
+            or "participantsCount" in obj
+            or "subscribersCount" in obj
+            or "membersCount" in obj
+            or "link" in obj
+            or "alias" in obj
+            or "publicLink" in obj
+        )
         if is_explicit_url or is_channel_obj:
             url = normalize_public_max_url(raw_link)
             if url:
@@ -181,16 +194,24 @@ def _extract_candidates_from_payload(obj, query, found_map, depth=0):
                     }
 
 
-def _parse_json_frame(payload_text, query, found_map):
+def _parse_json_frame(payload_text, query, found_map, sample_sink=None):
     if not isinstance(payload_text, str) or len(payload_text) < 10 or len(payload_text) > 2_000_000:
         return
-    if "max.ru" not in payload_text.lower() and "participantsCount" not in payload_text and "link" not in payload_text:
+    if not payload_text.lstrip().startswith(("{", "[")):
         return
     try:
         parsed = json.loads(payload_text)
     except Exception:
         return
+    before = len(found_map)
     _extract_candidates_from_payload(parsed, query, found_map)
+    if sample_sink is not None and len(sample_sink) < 3 and len(found_map) == before:
+        lower = payload_text.lower()
+        if any(tok in lower for tok in ("chat", "channel", "result", "search", "title", "link", "max.ru")):
+            keys = list(parsed.keys())[:8] if isinstance(parsed, dict) else ["list"]
+            payload_obj = parsed.get("payload") if isinstance(parsed, dict) and isinstance(parsed.get("payload"), dict) else None
+            subkeys = list(payload_obj.keys())[:8] if payload_obj else []
+            sample_sink.append({"k": keys, "pk": subkeys, "len": len(payload_text)})
 
 
 def _find_search_input(page):
@@ -376,10 +397,20 @@ def _probe_clickable_results(page, query, found_map, max_clicks=6):
                 # Аккуратно открываем карточку «Инфо» кликом по шапке чата, если ссылка не видна сразу.
                 header_click = page.evaluate("""() => {
                   const el = document.querySelector('.top-info, .chat-info, .ChatHeader, [class*="ChatHeader" i] [class*="title" i], header h1');
-                  if (!el) return null;
-                  const box = el.getBoundingClientRect();
-                  if (box.width < 40 || box.height < 16 || box.left < 300) return null;
-                  return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
+                  if (el) {
+                    const box = el.getBoundingClientRect();
+                    if (box.width >= 40 && box.height >= 16 && box.left >= 300) {
+                      return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
+                    }
+                  }
+                  const topEl = document.elementFromPoint(580, 32);
+                  if (topEl) {
+                    const box = topEl.getBoundingClientRect();
+                    if (box.top < 80 && box.left > 340 && box.width > 30) {
+                      return { x: Math.round(box.left + Math.min(box.width / 2, 120)), y: Math.round(box.top + box.height / 2) };
+                    }
+                  }
+                  return null;
                 }""")
                 if header_click:
                     page.mouse.click(header_click["x"], header_click["y"])
@@ -437,7 +468,7 @@ def run_discovery(session_id, queries, base_url=None):
     context = None
     found_map = {}
     current_query = [""]
-    diag_stats = {"frames": 0}
+    diag_stats = {"frames": 0, "ws_samples": []}
     diagnostics = []
     queries_run = 0
     try:
@@ -493,7 +524,7 @@ def run_discovery(session_id, queries, base_url=None):
                 def on_frame(payload):
                     diag_stats["frames"] += 1
                     if current_query[0]:
-                        _parse_json_frame(payload, current_query[0], found_map)
+                        _parse_json_frame(payload, current_query[0], found_map, diag_stats["ws_samples"])
 
                 try:
                     ws.on("framereceived", on_frame)
@@ -561,7 +592,10 @@ def run_discovery(session_id, queries, base_url=None):
                 reverse=True,
             )[:120]
             payload_ok = result("OK", candidates=candidates, queries_run=queries_run)
-            payload_ok["diagnostics"] = diagnostics[:6]
+            payload_ok["diagnostics"] = {
+                "queries": diagnostics[:6],
+                "ws_samples": diag_stats["ws_samples"][:3],
+            }
             return payload_ok
     except FileNotFoundError:
         return result("AUTH_REQUIRED", error="Файл сессии MAX не найден")
