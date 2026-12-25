@@ -40,7 +40,7 @@ test('админка показывает отдельные действия у
 });
 
 test('после удаления требуется явный вход через MAX и новый комплект согласий', () => {
-  const login = read('src/app/(auth)/login/page.tsx');
+  const login = read('src/app/(auth)/login/LoginClient.tsx');
   const legal = read('src/lib/legal.ts');
   const schema = read('prisma/schema.prisma');
 

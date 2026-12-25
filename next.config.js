@@ -2,9 +2,15 @@
 const nextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  productionBrowserSourceMaps: false,
+  eslint: {
+    // Линтер запускается отдельно (npm run verify), не тратим RAM и время при сборке в Coolify.
+    ignoreDuringBuilds: true,
+  },
   experimental: {
     // Один worker делает production-сборку предсказуемой на хостах с ограниченной памятью.
     cpus: 1,
+    optimizePackageImports: ['lucide-react', 'recharts', 'framer-motion'],
   },
   async headers() {
     const securityHeaders = [

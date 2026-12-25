@@ -32,7 +32,7 @@ test('профиль доступен обычному пользователю 
 
 test('обычный пользователь принимает документы до доступа к приложению, администратор освобождён', () => {
   const consentPage = read('src/app/(auth)/consent/page.tsx');
-  const login = read('src/app/(auth)/login/page.tsx');
+  const login = read('src/app/(auth)/login/LoginClient.tsx');
   const dashboardLayout = read('src/app/(dashboard)/layout.tsx');
   const legalApi = read('src/app/api/legal/acceptance/route.ts');
   const legal = read('src/lib/legal.ts');

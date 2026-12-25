@@ -32,5 +32,9 @@ leads_check.json
 script_dump.js
 test.js
 public/uploads
+docs
+tests
+AGENTS.md
+*.md
 *.rar
 *.zip
