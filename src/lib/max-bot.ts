@@ -208,24 +208,24 @@ export function buildLeadTeaserMessage(lead: LeadMessageData): MaxMessagePayload
   const cleanedText = cleanLeadText(lead.rawText);
   const mapLinks = Array.from(new Set(cleanedText.match(MAP_REGEX) || []));
   const rawWithoutMaps = cleanedText.replace(MAP_REGEX, '').replace(/\n{3,}/g, '\n\n').trim();
-  
+
   const title = formatHiddenContacts(truncate(redactContactInfo(buildLeadTitle(cleanedText, lead.title), true), 180));
   const description = formatHiddenContacts(redactContactInfo(rawWithoutMaps, true));
-  const firstDescLine = description.split(/\r?\n/)[0]?.replace(/^[\s\p{Extended_Pictographic}\uFE0F\u200D]+/u, '').trim() || '';
-  const hasSameLeadingTitle = Boolean(title && firstDescLine && firstDescLine.toLocaleLowerCase('ru-RU').startsWith(title.toLocaleLowerCase('ru-RU')));
+  const headingLine = title ? `📌 ${title.replace(/^📌\s*/u, '')}` : '';
+  const hasKnownCity = Boolean(lead.city && lead.city.trim() && lead.city.trim().toUpperCase() !== 'НЕ УКАЗАН');
 
   const text = composeLeadMessage([
-    ...(hasSameLeadingTitle ? [] : [title]),
+    ...(headingLine ? [headingLine] : []),
     '🗂️ Категория: ' + redactContactInfo(lead.category.name),
-    '📍 Город: ' + (lead.city?.toUpperCase() === 'НЕ УКАЗАН' ? 'в тексте объявления' : redactContactInfo(lead.city || '')),
-    '🔒 Доступ к контакту: ' + priceLabel(lead) + ' · Контакт скрыт до получения лида.',
+    ...(hasKnownCity ? ['📍 Город: ' + redactContactInfo(lead.city)] : []),
+    '🔒 Доступ к контакту: ' + priceLabel(lead) + ' · Контакт скрыт до получения заказа.',
   ], description);
 
   const buttons = [];
   if (mapLinks.length > 0) {
     buttons.push({ text: '🗺️ Карта объекта', url: mapLinks[0] });
   }
-  buttons.push({ text: 'В приложение', url: buildMaxMiniAppLink(`lead_${lead.id}`) });
+  buttons.push({ text: '👆 Забрать заказ в приложении', url: buildMaxMiniAppLink(`lead_${lead.id}`) });
 
   return {
     text,
@@ -240,24 +240,25 @@ export function buildPurchaseMessage(lead: LeadMessageData): MaxMessagePayload {
   const contacts = extractContactInfo(`${lead.title}\n${cleanedText}`);
   const mapLinks = Array.from(new Set(cleanedText.match(MAP_REGEX) || []));
   const rawWithoutMaps = cleanedText.replace(MAP_REGEX, '').replace(/\n{3,}/g, '\n\n').trim();
+  const hasKnownCity = Boolean(lead.city && lead.city.trim() && lead.city.trim().toUpperCase() !== 'НЕ УКАЗАН');
 
   const text = composeLeadMessage([
-    '✅ Контакт получен',
+    '✅ Контакт заказа открыт',
     '',
     buildLeadTitle(cleanedText, lead.title),
     '🗂️ Категория: ' + lead.category.name,
-    '📍 Город: ' + (lead.city?.toUpperCase() === 'НЕ УКАЗАН' ? 'в тексте объявления' : lead.city),
+    ...(hasKnownCity ? ['📍 Город: ' + lead.city] : []),
     'Доступ к контакту: ' + priceLabel(lead),
     ...(contacts.length > 0 ? ['Контакты: ' + contacts.join(', ')] : []),
   ], rawWithoutMaps, [
-    'Лид сохранён в разделе «Мои лиды».',
+    'Заказ сохранён в разделе «Мои лиды».',
   ]);
 
   const buttons = [];
   if (mapLinks.length > 0) {
     buttons.push({ text: '🗺️ Карта объекта', url: mapLinks[0] });
   }
-  buttons.push({ text: 'Открыть мои лиды', url: buildMaxMiniAppLink(`purchase_${lead.id}`) });
+  buttons.push({ text: 'Открыть мои заказы', url: buildMaxMiniAppLink(`purchase_${lead.id}`) });
 
   return {
     text,
@@ -268,8 +269,8 @@ export function buildPurchaseMessage(lead: LeadMessageData): MaxMessagePayload {
 
 export function buildWelcomeMessage(): MaxMessagePayload {
   return {
-    text: 'Добро пожаловать в «ПО ДЕЛАМ». Здесь будут приходить новые заказы по выбранным категориям и контакты купленных лидов.',
-    attachments: keyboard([{ text: 'Открыть приложение', url: buildMaxMiniAppLink('home') }]),
+    text: 'Добро пожаловать в «По Делам»! Здесь приходят свежие заказы для мастеров, подработка и прямые контакты выбранных заявок.',
+    attachments: keyboard([{ text: 'Открыть заказы', url: buildMaxMiniAppLink('home') }]),
     notify: true,
   };
 }
