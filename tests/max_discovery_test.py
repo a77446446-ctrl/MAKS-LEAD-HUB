@@ -74,6 +74,12 @@ MOCK_SEARCH_HTML = """<!doctype html>
         bot.textContent = 'Бот помощник';
         results.appendChild(bot);
       } else if (q.toLowerCase().includes('подслушано')) {
+        // Локальный чат выше «ГЛОБАЛЬНЫЙ ПОИСК» с @Damper в тексте объявления должен игнорироваться.
+        const localChat = document.createElement('div');
+        localChat.className = 'SearchResultItem';
+        localChat.innerHTML = '<div>Разнорабочие МОСКВА</div><div>№497372 Андрей @Damper срочно</div>';
+        results.appendChild(localChat);
+
         const heading = document.createElement('div');
         heading.textContent = 'ГЛОБАЛЬНЫЙ ПОИСК';
         results.appendChild(heading);
@@ -247,6 +253,7 @@ class MaxDiscoveryWorkerTest(unittest.TestCase):
                 self.assertIn("https://max.ru/jhk_moscow", by_url)
                 self.assertEqual(by_url["https://max.ru/jhk_moscow"]["members"], 15700)
                 self.assertNotIn("https://max.ru/spam_helper_bot", by_url)
+                self.assertNotIn("https://max.ru/Damper", by_url)
                 self.assertIn("https://max.ru/snt_berezka", by_url)
                 self.assertEqual(by_url["https://max.ru/snt_berezka"]["members"], 640)
                 self.assertNotIn("https://max.ru/helper_bot", by_url)

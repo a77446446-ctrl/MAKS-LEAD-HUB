@@ -285,22 +285,41 @@ def _parse_members_count(raw_text):
 
 
 def _extract_sidebar_at_results(page, query, found_map):
-    """Читает результаты «Глобального поиска» MAX прямо из левой колонки (@username + название + подписчики)."""
-    items = page.evaluate("""() => {
+    """Читает результаты строго из секции «ГЛОБАЛЬНЫЙ ПОИСК» MAX (@username + название + подписчики)."""
+    payload = page.evaluate("""() => {
+      let globalTop = null;
+      const walkerHeading = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let hNode;
+      while ((hNode = walkerHeading.nextNode())) {
+        const t = (hNode.nodeValue || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        if (t === 'глобальный поиск' || t.startsWith('глобальный поиск')) {
+          const el = hNode.parentElement;
+          if (!el) continue;
+          const b = el.getBoundingClientRect();
+          if (b.width > 0 && b.height > 0 && b.left < 500 && b.top >= 40) {
+            globalTop = b.bottom;
+            break;
+          }
+        }
+      }
+      if (globalTop === null) {
+        return { hasGlobal: false, items: [] };
+      }
+
       const results = [];
       const seen = new Set();
       const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-      const handleRe = /@[A-Za-z][A-Za-z0-9_]{2,63}/g;
+      const handleRe = /^@[A-Za-z][A-Za-z0-9_]{2,63}\\b/;
       let node;
       while ((node = walker.nextNode())) {
         const txt = (node.nodeValue || '').trim();
-        if (!txt || !txt.includes('@')) continue;
-        const matches = txt.match(handleRe);
-        if (!matches) continue;
+        if (!txt || !txt.startsWith('@')) continue;
+        const m = txt.match(handleRe);
+        if (!m) continue;
         const el = node.parentElement;
         if (!el) continue;
         const box = el.getBoundingClientRect();
-        if (box.width < 5 || box.height < 5 || box.left > 540 || box.top < 50) continue;
+        if (box.width < 5 || box.height < 5 || box.left > 540 || box.top < globalTop - 2) continue;
 
         let card = el;
         for (let i = 0; i < 6 && card.parentElement; i++) {
@@ -309,18 +328,18 @@ def _extract_sidebar_at_results(page, query, found_map):
           card = card.parentElement;
         }
         const cardText = (card.innerText || '').trim();
-        for (const handle of matches) {
-          const key = handle.toLowerCase();
-          if (seen.has(key)) continue;
-          seen.add(key);
-          results.push({ handle, cardText: cardText.slice(0, 260) });
-        }
+        const handle = m[0];
+        const key = handle.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        results.push({ handle, cardText: cardText.slice(0, 260) });
       }
-      return results.slice(0, 80);
+      return { hasGlobal: true, items: results.slice(0, 80) };
     }""")
 
+    items = (payload or {}).get("items") or []
     added = 0
-    for row in items or []:
+    for row in items:
         handle = str(row.get("handle") or "").strip()
         url = normalize_public_max_url(handle)
         if not url:
@@ -359,7 +378,7 @@ def _extract_sidebar_at_results(page, query, found_map):
                 prev["name"] = name[:140]
             if members > prev.get("members", 0):
                 prev["members"] = members
-    return added
+    return added, bool((payload or {}).get("hasGlobal"))
 
 
 def _sidebar_preview_text(page):
@@ -707,20 +726,21 @@ def run_discovery(session_id, queries, base_url=None):
                     search_input.fill(query)
 
                 queries_run += 1
-                # Ждём появления результатов глобального поиска (@username) до 3 секунд, затем собираем и прокручиваем список.
-                wait_until = time.monotonic() + max(1.5, pause_ms / 1000.0 + 1.2)
+                # Ждём появления секции «ГЛОБАЛЬНЫЙ ПОИСК» и результатов под ней до 4.5 секунд.
+                has_global = False
+                wait_until = time.monotonic() + max(2.2, min(4.5, pause_ms / 1000.0 + 3.0))
                 while time.monotonic() < wait_until:
-                    _extract_sidebar_at_results(page, query, found_map)
-                    if len(found_map) > before_count:
+                    added_now, has_global = _extract_sidebar_at_results(page, query, found_map)
+                    if has_global and (added_now > 0 or len(found_map) > before_count):
                         page.wait_for_timeout(350)
                         break
-                    page.wait_for_timeout(250)
+                    page.wait_for_timeout(300)
 
-                _extract_sidebar_at_results(page, query, found_map)
+                _, has_global = _extract_sidebar_at_results(page, query, found_map)
                 _extract_dom_search_links(page, query, found_map)
 
                 # Прокручиваем левую колонку вниз, чтобы забрать больше каналов из глобального поиска.
-                if len(found_map) > before_count and time.monotonic() < deadline - 5:
+                if has_global and len(found_map) > before_count and time.monotonic() < deadline - 5:
                     for _ in range(3):
                         try:
                             page.mouse.move(230, 420)
@@ -732,12 +752,13 @@ def run_discovery(session_id, queries, base_url=None):
 
                 diagnostics.append({
                     "q": query[:30],
+                    "global": has_global,
                     "found": len(found_map) - before_count,
                     "total": len(found_map),
                     "sidebar": _sidebar_preview_text(page)[:140],
                 })
 
-                if len(found_map) == before_count and time.monotonic() < deadline - 8:
+                if not has_global and len(found_map) == before_count and time.monotonic() < deadline - 8:
                     _probe_clickable_results(page, query, found_map, max_clicks=2)
                     search_input = _find_search_input(page) or search_input
 
