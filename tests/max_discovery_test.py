@@ -49,9 +49,14 @@ MOCK_SEARCH_HTML = """<!doctype html>
     const subEl = header.querySelector('.subtitle');
     const infoEl = document.getElementById('chat-info');
 
-    input.addEventListener('keydown', async (e) => {
-      if (e.key !== 'Enter') return;
+    let debounce = null;
+    input.addEventListener('input', () => {
+      clearTimeout(debounce);
+      debounce = setTimeout(runSearch, 350);
+    });
+    async function runSearch() {
       const q = input.value.trim();
+      if (!q) return;
       results.innerHTML = '';
       header.style.display = 'none';
       infoEl.innerHTML = '';
@@ -83,7 +88,7 @@ MOCK_SEARCH_HTML = """<!doctype html>
         });
         results.appendChild(btn);
       }
-    });
+    }
   </script>
 </body>
 </html>"""

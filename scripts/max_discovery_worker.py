@@ -277,6 +277,50 @@ def _extract_dom_search_links(page, query, found_map):
             }
 
 
+def _left_column_rows(page, limit=8):
+    """Читает строки левой колонки по сетке точек: не зависит от имён классов вёрстки MAX."""
+    try:
+        rows = page.evaluate("""(limit) => {
+          const out = [];
+          const seen = new Set();
+          const H = window.innerHeight || 800;
+          for (let y = 120; y < H - 30; y += 24) {
+            const el = document.elementFromPoint(200, y);
+            if (!el) continue;
+            let row = el;
+            for (let i = 0; i < 6 && row.parentElement; i++) {
+              const b = row.getBoundingClientRect();
+              if (b.height >= 44 && b.height <= 110 && b.width >= 200) break;
+              row = row.parentElement;
+            }
+            const b = row.getBoundingClientRect();
+            if (b.height < 40 || b.height > 120 || b.left > 400) continue;
+            const text = (row.innerText || '').replace(/\\s+/g, ' ').trim();
+            if (text.length < 3 || seen.has(text)) continue;
+            seen.add(text);
+            out.push({ x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2), text: text.slice(0, 120) });
+            if (out.length >= limit) break;
+          }
+          return out;
+        }""", limit)
+        return rows or []
+    except Exception:
+        return []
+
+
+def _retype_query(page, query):
+    box = _find_search_input(page)
+    if box is None:
+        return
+    try:
+        box.click(timeout=3000)
+        box.fill("")
+        box.type(query, delay=40)
+        page.wait_for_timeout(1200)
+    except Exception:
+        pass
+
+
 def _probe_clickable_results(page, query, found_map, max_clicks=6):
     """Если WebSocket и href не дали ссылок, аккуратно открывает первые пункты результатов поиска."""
     points = page.evaluate("""(limit) => {
@@ -305,8 +349,15 @@ def _probe_clickable_results(page, query, found_map, max_clicks=6):
       return candidates;
     }""", max_clicks)
 
+    if not points:
+        points = _left_column_rows(page, max_clicks)
+
+    clicked_any = False
     for item in points or []:
         try:
+            if clicked_any:
+                _retype_query(page, query)
+            clicked_any = True
             page.mouse.click(item["x"], item["y"])
             page.wait_for_timeout(700)
             url = normalize_public_max_url(page.url)
@@ -386,6 +437,8 @@ def run_discovery(session_id, queries, base_url=None):
     context = None
     found_map = {}
     current_query = [""]
+    diag_stats = {"frames": 0}
+    diagnostics = []
     queries_run = 0
     try:
         proxy, relay = build_playwright_proxy(proxy_url)
@@ -438,6 +491,7 @@ def run_discovery(session_id, queries, base_url=None):
 
             def on_ws(ws):
                 def on_frame(payload):
+                    diag_stats["frames"] += 1
                     if current_query[0]:
                         _parse_json_frame(payload, current_query[0], found_map)
 
@@ -482,9 +536,8 @@ def run_discovery(session_id, queries, base_url=None):
                 try:
                     search_input.click(timeout=5000)
                     search_input.fill("")
-                    page.wait_for_timeout(120)
-                    search_input.fill(query)
-                    search_input.press("Enter")
+                    page.wait_for_timeout(200)
+                    search_input.type(query, delay=45)
                 except Exception:
                     search_input = _find_search_input(page)
                     if search_input is None:
@@ -495,6 +548,9 @@ def run_discovery(session_id, queries, base_url=None):
                 page.wait_for_timeout(pause_ms + rng.randint(100, 450))
                 _extract_dom_search_links(page, query, found_map)
 
+                rows_seen = [r.get("text", "")[:50] for r in _left_column_rows(page, 4)]
+                diagnostics.append({"q": query[:30], "found": len(found_map), "frames": diag_stats["frames"], "rows": rows_seen})
+
                 if len(found_map) == before_count:
                     _probe_clickable_results(page, query, found_map, max_clicks=5)
                     search_input = _find_search_input(page) or search_input
@@ -504,7 +560,9 @@ def run_discovery(session_id, queries, base_url=None):
                 key=lambda item: (item.get("members", 0), bool(item.get("name"))),
                 reverse=True,
             )[:120]
-            return result("OK", candidates=candidates, queries_run=queries_run)
+            payload_ok = result("OK", candidates=candidates, queries_run=queries_run)
+            payload_ok["diagnostics"] = diagnostics[:6]
+            return payload_ok
     except FileNotFoundError:
         return result("AUTH_REQUIRED", error="Файл сессии MAX не найден")
     except PlaywrightTimeoutError as error:

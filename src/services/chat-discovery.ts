@@ -345,7 +345,9 @@ async function runMaxInternalDiscovery(queries: string[]): Promise<{
 
   const workerError = payload.status && payload.status !== 'OK'
     ? (text(payload.error, 300) || `Статус поиска MAX: ${payload.status}`)
-    : null;
+    : (candidates.length === 0
+      ? `MAX: чаты не найдены. Диагностика: ${JSON.stringify((payload as { diagnostics?: unknown }).diagnostics ?? []).slice(0, 700)}`
+      : null);
 
   return { candidates, queriesRun, error: workerError };
 }
